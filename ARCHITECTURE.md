@@ -174,7 +174,7 @@ data class ExportSnapshot(
 - `DONE` and `RESET` rows both store `from_rung` (ASSUMPTION) and the old `next_due` as `due_date`.
 - ASSUMPTION: TOPIC and SUBTOPIC require a system; a SUBTOPIC inherits its parent's. QUICK may have none.
 - A parent must be a non-archived TOPIC.
-
+- **Exception (`updateTopic` only):** a topic may keep its existing archived parent if `parentId` is unchanged, so it stays editable until the parent is unarchived or the topic is moved. The parent must still exist and be a `TOPIC`. `createTopic`, and any change to a different parent, require a non-archived `TOPIC`.
 ### Stats types (added to `Repository.kt` in Phase 11)
 
 ```kotlin
