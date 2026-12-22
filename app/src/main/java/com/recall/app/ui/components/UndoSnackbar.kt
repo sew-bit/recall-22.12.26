@@ -1,0 +1,38 @@
+package com.recall.app.ui.components
+
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import com.recall.app.data.UndoToken
+
+/** Visible while token is non-null. The ViewModel owns the 5 s timeout. */
+@Composable
+fun UndoSnackbar(token: UndoToken?, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+    val hostState = remember { SnackbarHostState() }
+    val currentOnUndo by rememberUpdatedState(onUndo)
+
+    LaunchedEffect(token) {
+        if (token == null) return@LaunchedEffect
+        val message = when (token) {
+            is UndoToken.Done -> "Marked done"
+            is UndoToken.Reset -> "Reset to Stage 1"
+            is UndoToken.Snoozed -> "Snoozed"
+            is UndoToken.Archived -> "Archived"
+        }
+        val result = hostState.showSnackbar(
+            message = message,
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Indefinite
+        )
+        if (result == SnackbarResult.ActionPerformed) currentOnUndo()
+    }
+
+    SnackbarHost(hostState, modifier)
+}
