@@ -49,7 +49,12 @@ import androidx.navigation.navArgument
 import com.recall.app.data.Repository
 import com.recall.app.data.ThemeMode
 import com.recall.app.scheduler.Kind
+import com.recall.app.ui.library.AddEditScreen
+import com.recall.app.ui.library.LibraryScreen
 import com.recall.app.ui.library.LibraryView
+import com.recall.app.ui.library.LibraryViewModel
+import com.recall.app.ui.library.TopicDetailScreen
+import com.recall.app.ui.library.TopicDetailViewModel
 import com.recall.app.ui.today.TodayScreen
 import com.recall.app.ui.today.TodayViewModel
 import kotlinx.coroutines.launch
@@ -203,25 +208,37 @@ fun RecallNavHost(
                     },
                     optionalString(Args.ID)
                 )
-            ) { entry ->
-                val view = entry.arguments?.getString(Args.VIEW) ?: LibraryView.ROOT.name
-                Placeholder("Library ($view): Phase 6") {
-                    Button(onClick = {
-                        navController.navigate(Routes.library(LibraryView.ARCHIVED))
-                    }) { Text("Archived") }
-                    // Temporary route check; removed when Phase 6 replaces this screen.
-                    Button(onClick = { navController.navigate(Routes.detail("route-check")) }) {
-                        Text("Open detail route")
+            ) {
+                val libraryViewModel: LibraryViewModel =
+                    viewModel(factory = LibraryViewModel.factory(repository))
+                LibraryScreen(
+                    viewModel = libraryViewModel,
+                    onOpenView = { view, id -> navController.navigate(Routes.library(view, id)) },
+                    onOpenDetail = { navController.navigate(Routes.detail(it)) },
+                    onAdd = { kind, systemId, parentId ->
+                        navController.navigate(
+                            Routes.addEdit(kind = kind, systemId = systemId, parentId = parentId)
+                        )
                     }
-                }
+                )
             }
 
             composable(
                 route = Routes.DETAIL,
                 arguments = listOf(navArgument(Args.TOPIC_ID) { type = NavType.StringType })
-            ) { entry ->
-                val topicId = entry.arguments?.getString(Args.TOPIC_ID).orEmpty()
-                Placeholder("Topic detail ($topicId): Phase 8")
+            ) {
+                val detailViewModel: TopicDetailViewModel =
+                    viewModel(factory = TopicDetailViewModel.factory(repository))
+                TopicDetailScreen(
+                    viewModel = detailViewModel,
+                    onOpenTopic = { navController.navigate(Routes.detail(it)) },
+                    onAddSubtopic = {
+                        navController.navigate(
+                            Routes.addEdit(kind = Kind.SUBTOPIC, parentId = it)
+                        )
+                    },
+                    onGone = { navController.popBackStack() }
+                )
             }
 
             composable(
@@ -233,7 +250,12 @@ fun RecallNavHost(
                     optionalString(Args.PARENT_ID)
                 )
             ) {
-                Placeholder("Add / Edit: Phase 7")
+                val addEditViewModel: LibraryViewModel =
+                    viewModel(factory = LibraryViewModel.factory(repository))
+                AddEditScreen(
+                    viewModel = addEditViewModel,
+                    onFinished = { navController.popBackStack() }
+                )
             }
 
             composable(Routes.STATS) {
