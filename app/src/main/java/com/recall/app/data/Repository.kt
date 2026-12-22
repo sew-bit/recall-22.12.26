@@ -8,6 +8,7 @@ import com.recall.app.scheduler.Schedule
 import com.recall.app.scheduler.Scheduler
 import com.recall.app.scheduler.Snooze
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -102,6 +103,35 @@ data class ExportSnapshot(
     val settings: List<SettingEntity>
 )
 
+enum class StatsRange { TODAY, WEEK, MONTH }
+
+data class DayValue(val date: LocalDate, val done: Int)
+
+data class WeekValue(val weekStart: LocalDate, val done: Int)
+
+data class SystemCompletion(val systemName: String, val done: Int, val planned: Int)
+
+data class ForecastDay(val date: LocalDate, val topicsAndSubtopics: Int, val quick: Int) {
+    val total: Int get() = topicsAndSubtopics + quick
+    val breakdown: String get() = "T+S $topicsAndSubtopics / Q $quick"
+}
+
+data class StatsData(
+    val planned: Int,
+    val done: Int,
+    val onTimePercent: Int?,
+    val avgLatenessDays: Double?,
+    val overdueNow: Int,
+    val newStarted: Int,
+    val stageCounts: List<Int>,
+    val perSystem: List<SystemCompletion>,
+    val heatmap: List<DayValue>,
+    val forecast: List<ForecastDay>,
+    val coverage30dPercent: Int?,
+    val trend: List<WeekValue>,
+    val resetRatePercent: List<Int?>
+)
+
 /** Sole database writer (apart from the creation-time seed in AppDatabase). */
 class Repository(
     private val db: AppDatabase,
@@ -110,6 +140,7 @@ class Repository(
     private val systems = db.systemDao()
     private val topics = db.topicDao()
     private val reviews = db.reviewDao()
+    private val dailyStats = db.dailyStatDao()
     private val settings = db.settingDao()
 
     // Reads
@@ -170,6 +201,20 @@ class Repository(
             }
         }.distinctUntilChanged()
 
+    /** "Today" is read from the clock on each emission; resubscribe when the date changes. */
+    fun observeStats(range: StatsRange): Flow<StatsData> =
+        combine(
+            systems.observeAll(),
+            topics.observeAll(),
+            reviews.observeAll(),
+            dailyStats.observeRange("0000-01-01", "9999-12-31")
+        ) { allSystems, allTopics, allReviews, days ->
+            val now = clock()
+            StatsCalculator.compute(
+                range, LocalDate.now(now), now.zone, allSystems, allTopics, allReviews, days
+            )
+        }.distinctUntilChanged()
+
     fun observeTheme(): Flow<ThemeMode> =
         settings.observe(KEY_THEME)
             .map { stored -> ThemeMode.values().firstOrNull { it.name == stored } ?: ThemeMode.DARK }
@@ -206,6 +251,7 @@ class Repository(
     }
 
     suspend fun createTopic(draft: TopicDraft): SaveResult = db.withTransaction {
+        ensureDay(today())
         when (val checked = validate(draft, currentParentId = null)) {
             is Checked.Bad -> SaveResult.Invalid(checked.reason)
             is Checked.Ok -> {
@@ -233,6 +279,7 @@ class Repository(
 
     /** Throws IllegalStateException if [id] does not exist: SaveResult has no NotFound case. */
     suspend fun updateTopic(id: String, draft: TopicDraft): SaveResult = db.withTransaction {
+        ensureDay(today())
         val existing = checkNotNull(topics.getById(id)) { "No topic with id $id" }
         if (draft.kind != existing.kind) {
             SaveResult.Invalid(InvalidReason.KIND_CHANGED)
@@ -259,42 +306,53 @@ class Repository(
     }
 
     suspend fun deleteTopic(id: String): DeleteResult = db.withTransaction {
+        val today = today()
+        ensureDay(today)
         val refs = topics.countByParent(id)
         when {
             refs.active + refs.archived > 0 -> DeleteResult.Blocked(refs.active, refs.archived)
             topics.deleteById(id) == 0 -> DeleteResult.NotFound
-            else -> DeleteResult.Deleted
+            else -> {
+                reconcile(today)
+                DeleteResult.Deleted
+            }
         }
     }
 
     suspend fun markDone(id: String): ActionResult = db.withTransaction {
-        val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
         val now = clock()
         val today = LocalDate.now(now)
+        ensureDay(today)
+        val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
         if (!isEligible(topic, today)) return@withTransaction ActionResult.NotEligible
 
         val before = topic.schedule()
         val after = Scheduler.done(before, today)
         val reviewId = recordReview(topic, ReviewAction.DONE, now.millis())
         save(id, after)
+        reconcile(today)
         ActionResult.Success(UndoToken.Done(id, reviewId, before, after))
     }
 
     suspend fun reset(id: String): ActionResult = db.withTransaction {
+        val now = clock()
+        val today = LocalDate.now(now)
+        ensureDay(today)
         val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
         if (topic.archivedAt != null) return@withTransaction ActionResult.NotEligible
 
-        val now = clock()
         val before = topic.schedule()
-        val after = Scheduler.reset(LocalDate.now(now))
+        val after = Scheduler.reset(today)
         val reviewId = recordReview(topic, ReviewAction.RESET, now.millis())
         save(id, after)
+        reconcile(today)
         ActionResult.Success(UndoToken.Reset(id, reviewId, before, after))
     }
 
     suspend fun snooze(id: String, by: Snooze): ActionResult = db.withTransaction {
+        val today = today()
+        ensureDay(today)
         val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
-        val today = LocalDate.now(clock())
         if (!isEligible(topic, today)) return@withTransaction ActionResult.NotEligible
 
         val before = topic.schedule()
@@ -304,6 +362,7 @@ class Repository(
     }
 
     suspend fun archive(id: String): ActionResult = db.withTransaction {
+        ensureDay(today())
         val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
         if (topic.archivedAt != null) return@withTransaction ActionResult.NotEligible
 
@@ -313,13 +372,18 @@ class Repository(
     }
 
     suspend fun unarchive(id: String) {
-        db.withTransaction { topics.setArchivedAt(id, null) }
+        db.withTransaction {
+            ensureDay(today())
+            topics.setArchivedAt(id, null)
+        }
     }
 
     /** The 5 s window is owned by the ViewModel; this only rejects stale tokens. */
     suspend fun undo(token: UndoToken): UndoResult = db.withTransaction {
+        val today = today()
+        ensureDay(today)
         val topic = topics.getById(token.topicId) ?: return@withTransaction UndoResult.STALE
-        when (token) {
+        val result = when (token) {
             is UndoToken.Done ->
                 undoReview(topic, token.reviewId, token.before, token.after)
             is UndoToken.Reset ->
@@ -339,12 +403,74 @@ class Repository(
                     UndoResult.RESTORED
                 }
         }
+        if (result == UndoResult.RESTORED) reconcile(today)
+        result
     }
 
-    /** No-op until Phase 11, which adds daily_stats writes and reconciliation. */
-    suspend fun openDay(today: LocalDate) = Unit
+    /** Call on every resume. Creates today's daily_stats row and refreshes its counts. */
+    suspend fun openDay(today: LocalDate) {
+        db.withTransaction {
+            ensureDay(today)
+            reconcile(today)
+        }
+    }
 
     // Helpers. Call only inside a transaction.
+
+    private fun today(): LocalDate = LocalDate.now(clock())
+
+    /** On a new day, closes the previous row and creates today's, before anything changes. */
+    private suspend fun ensureDay(today: LocalDate) {
+        if (dailyStats.get(today.toString()) != null) return
+        val items = topics.getAll().map { it.toSchedItem() }
+
+        dailyStats.latestBefore(today.toString())?.let { previous ->
+            val leftOver = Scheduler.planned(items, LocalDate.parse(previous.date))
+            dailyStats.upsert(previous.copy(overdueEnd = leftOver))
+        }
+
+        val due = Scheduler.dueSet(items, today)
+        val pending = due.tree + due.quick
+        val done = doneCount(today)
+        dailyStats.upsert(
+            DailyStatEntity(
+                date = today.toString(),
+                planned = done + pending.size,
+                done = done,
+                overdueEnd = pending.count { it.nextDue < today },
+                newStarted = newStartedCount(today)
+            )
+        )
+    }
+
+    /** Recomputes today's row from the review log, so undo cannot leave counts behind. */
+    private suspend fun reconcile(today: LocalDate) {
+        val row = dailyStats.get(today.toString()) ?: return
+        val done = doneCount(today)
+        val due = Scheduler.planned(topics.getAll().map { it.toSchedItem() }, today)
+        dailyStats.upsert(
+            row.copy(
+                done = done,
+                newStarted = newStartedCount(today),
+                planned = maxOf(row.planned, done + due)
+            )
+        )
+    }
+
+    private suspend fun doneCount(date: LocalDate): Int {
+        val zone = clock().zone
+        return reviews.countDone(
+            date.atStartOfDay(zone).toInstant().toEpochMilli(),
+            date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        )
+    }
+
+    private suspend fun newStartedCount(date: LocalDate): Int {
+        val zone = clock().zone
+        return reviews.firstReviews().count {
+            Scheduler.localDate(Instant.ofEpochMilli(it.firstAt), zone) == date
+        }
+    }
 
     private sealed interface Checked {
         data class Ok(val draft: TopicDraft) : Checked
