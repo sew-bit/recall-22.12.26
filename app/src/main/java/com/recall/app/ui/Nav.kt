@@ -1,12 +1,8 @@
 package com.recall.app.ui
 
 import android.net.Uri
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DateRange
@@ -52,6 +48,8 @@ import com.recall.app.ui.library.TopicDetailScreen
 import com.recall.app.ui.library.TopicDetailViewModel
 import com.recall.app.ui.settings.SettingsScreen
 import com.recall.app.ui.settings.SettingsViewModel
+import com.recall.app.ui.stats.StatsScreen
+import com.recall.app.ui.stats.StatsViewModel
 import com.recall.app.ui.today.TodayScreen
 import com.recall.app.ui.today.TodayViewModel
 
@@ -255,7 +253,11 @@ fun RecallNavHost(
             }
 
             composable(Routes.STATS) {
-                Placeholder("Stats: Phase 12")
+                val context = LocalContext.current.applicationContext
+                val data = remember { DataTransfer(AppDatabase.getInstance(context)) }
+                val statsViewModel: StatsViewModel =
+                    viewModel(factory = StatsViewModel.factory(repository, data))
+                StatsScreen(statsViewModel)
             }
 
             composable(
@@ -307,17 +309,4 @@ private fun optionalString(name: String) = navArgument(name) {
     type = NavType.StringType
     nullable = true
     defaultValue = null
-}
-
-@Composable
-private fun Placeholder(text: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(text)
-    }
 }
