@@ -119,7 +119,10 @@ fun RecallNavHost(
         Tab(Routes.LIBRARY, Routes.library(), "Library", Icons.Outlined.List),
         Tab(Routes.STATS, Routes.STATS, "Stats", Icons.Outlined.Info)
     )
-    val onTab = tabs.any { it.route == currentRoute }
+    // Every Library view shares one route pattern, so only the view argument identifies the root.
+    val libraryView = backStackEntry?.arguments?.getString(Args.VIEW) ?: LibraryView.ROOT.name
+    val onTab = tabs.any { it.route == currentRoute } &&
+        (currentRoute != Routes.LIBRARY || libraryView == LibraryView.ROOT.name)
 
     val title = when (currentRoute) {
         Routes.LIBRARY -> "Library"
