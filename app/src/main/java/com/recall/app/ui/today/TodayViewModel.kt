@@ -53,7 +53,7 @@ data class TodayUiState(
     val nextDue: LocalDate? = null
 )
 
-data class PendingUndo(val token: UndoToken, val title: String)
+data class PendingUndo(val token: UndoToken, val title: String? = null)
 
 class TodayViewModel(private val repository: Repository) : ViewModel() {
 
