@@ -1,37 +1,38 @@
 # SPEC.md — Recall (Android 13, single-user)
 
 ## Product rules
-- Offline-only, single user, no account/cloud. Local Room DB.
-- Ladder: first read day 0; cumulative review days 0 → 1 → 5 → 14 → 32 → 67 → 102…; 5 stages; Stage 5 (+35d) repeats forever intentionally.
-- Terminology: UI displays `Stage` (`Stage 1/5`–`Stage 5/5`, `Reset to Stage 1`). Internal DB column/code identifiers remain `rung` (1..5); no schema change.
+- Offline-only, single user, no account/cloud. Local Room DB. Review reminders only: no study content, prompts, flashcards or quizzes.
+- Ladder: Day 0 is activation; cumulative review days 0 → 1 → 5 → 14 → 32 → 67 → 102…; 5 rungs, `R1`–`R5`; R5 (+35d) repeats forever intentionally.
+- Terminology: UI displays `R1`–`R5`. Triage actions are **Lapse** (back to R1; stored as `RESET`), **Snooze** (rung unchanged) and **Pass** (up one rung; stored as `DONE`). There is no Hold. Code and DB identifiers remain `rung`, `DONE`, `RESET`.
 - `Ladder.kt` is the sole authority: `intervals = [1, 4, 9, 18, 35]`. Whenever a row's rung is set, `next_due = today + intervals[rung - 1]`. Single formula covers all transitions:
-  - Create: rung=1 → next_due=today+1 (Stage 1)
-  - DONE at R1 → rung=2 → +4 (Stage 2)
-  - DONE at R2 → rung=3 → +9 (Stage 3)
-  - DONE at R3 → rung=4 → +18 (Stage 4)
-  - DONE at R4 → rung=5 → +35 (Stage 5)
+  - Create: rung=1 → next_due=today+1 (R1)
+  - DONE at R1 → rung=2 → +4 (R2)
+  - DONE at R2 → rung=3 → +9 (R3)
+  - DONE at R3 → rung=4 → +18 (R4)
+  - DONE at R4 → rung=5 → +35 (R5)
   - DONE at R5 → rung=5 (clamped) → +35
   - RESET (any rung): record from_rung, rung=1 → +1
   - Snooze 1d/3d: rung unchanged, next_due=today+1/+3, no review row
-- `settings.ladder_days` (`"1,4,9,18,35"`) is metadata/config only (export/import, future editor). Scheduler never reads it; it reads `Ladder.kt` constants. A future ladder editor (Phase 13) rewrites `Ladder.kt` constants and `settings.ladder_days` together only if it keeps this invariant.
+- `settings.ladder_days` (`"1,4,9,18,35"`) is metadata/config only (export/import, future editor). Scheduler never reads it; it reads `Ladder.kt` constants. A future ladder editor (Phase 14) rewrites `Ladder.kt` constants and `settings.ladder_days` together only if it keeps this invariant.
 - Not-done items are never discarded: next_due unchanged; stay overdue; reappear daily until done.
 - Due caps: max 5 TOPIC+SUBTOPIC/day; max 5 QUICK/day; both show “Show all (N)” expander. `planned` counts all due incl. hidden.
 - Parent TOPIC is schedulable only when it has no active subtopics. Schedule preserved while hidden; resumes when all subtopics are archived or deleted.
 - `kind` fixed at creation (TOPIC/SUBTOPIC/QUICK). No split-topic. REREAD dropped. Duration cut. Note single-line optional.
-- Measurement rule: analytics/rates/charts/streaks/goals/timers/red-green/warning icons exist only in Stats, never on Today or in notifications. Today header counts (due, overdue, done) are operational queues, not metrics.
-- Confirm/undo: Done/Reset/Archive/Snooze = 5s Undo snackbar; Delete = confirm dialog. Archive reversible.
-- Undo (5s): DONE deletes inserted review row and restores rung + next_due; RESET deletes RESET row and restores rung + next_due; Snooze restores next_due; Archive clears archived_at. `daily_stats.done` recomputed/decremented on undo; `new_started` always derived from reviews — zero orphan history.
-- Tap: circular checkbox on the **right** marks Done (row dims 40%, sorts to bottom, stays in list, 5s Undo); tap title opens detail; long-press menu: Snooze 1d / Snooze 3d / Reset to Stage 1 / Archive.
+- Measurement rule: analytics, rates and charts exist only in Stats. Streaks, goals, timers, badges, XP, confetti and decorative or warning icons exist nowhere. Today header counts (Overdue, Due now, Remaining) are operational queues, not metrics.
+- Colour policy: ink is `#F5F5F7` / `#8E8E98` on black. Chromatic accents mark state only: overdue pressure, rung change, completion progress, export/sync status. On Today the one accent is overdue (header count and row status), always paired with text so colour is never the only signal. Lapse/Snooze/Pass are not red/green coded. Notifications carry no colour coding.
+- Confirm/undo: Pass/Lapse/Archive/Snooze = Undo snackbar naming the topic, 5s or longer if accessibility settings ask; Delete = confirm dialog. Archive reversible. One pending Undo at a time.
+- Undo: Pass deletes the inserted review row and restores rung + next_due; Lapse deletes its RESET row and restores rung + next_due; Snooze restores next_due; Archive clears archived_at. `daily_stats.done` recomputed/decremented on undo; `new_started` is always derived, never counted separately, so there is no orphan history.
+- Tap: **Pass** button on the right edge (or right-swipe) passes; tapping the row opens its drawer; Snooze and Archive are in the drawer. See Today below.
 - Review actions: `reviews.action` holds only `DONE` and `RESET`. Snooze changes `next_due` only; archive sets `archived_at` only.
 - Foreign keys & delete guards: `topics.system_id` ON DELETE RESTRICT; `topics.parent_id` ON DELETE RESTRICT. Application guard matches FK: deleting a system blocked while **any** topic row references it (active or archived); deleting a parent blocked while **any** child row exists with `parent_id` = target (SUBTOPIC or QUICK, active or archived) — user deletes archived children first. Deleting a leaf cascades its `reviews` (ON DELETE CASCADE) after confirm. QUICK may set `parent_id` to a TOPIC (optional); never hidden by parent subtopic rules. Active/overdue queries filter `archived_at IS NULL`.
 
 ## Tech stack
 - Kotlin + Jetpack Compose Material3; Room; WorkManager; Navigation Compose; ViewModel + StateFlow; no DI.
-- minSdk 33, target/compileSdk 34, JDK 17. Debug APK only; auto-signed; no release keystore.
+- minSdk 33, target/compileSdk 34, JDK 17. Debug APK only, signed with one fixed key supplied through environment variables (CI: Actions secrets); the key is never committed. No release build.
 - Charts: hand-rolled Compose Canvas.
-- CI: `.github/workflows/build.yml` on push/PR → JDK17 + Android SDK + `gradle/actions/setup-gradle@v4` → `gradle test` → `gradle assembleDebug` → upload artifact `recall-debug.apk`. No committed wrapper jar; invoke `gradle`, not `./gradlew`.
+- CI: `.github/workflows/build.yml` on pull requests and pushes to `main`, superseded runs cancelled → JDK17 + Android SDK + `gradle/actions/setup-gradle@v4` → `gradle testDebugUnitTest` → `gradle assembleDebug` → upload artifact `recall-debug.apk` (`recall-debug-UNSTABLE-KEY.apk` if no key is configured). No committed wrapper jar; invoke `gradle`, not `./gradlew`.
 - App name: Recall. Package: `com.recall.app`. Icon: 3 stacked bars. Follow device rotation.
-- Theme: Light / Dark / AMOLED; accent Material You dynamic. Material Symbols outlined.
+- Theme: pure-black AMOLED only. Background/surface `#000000`, sheets and menus `#0A0A0C`, 1dp dividers `#1C1C21`, all `surfaceContainer*` roles overridden, tabular numerals (`tnum`) in all typography, black launch window. Material Symbols outlined.
 - Navigation: bottom tabs Today · Library · Stats + top-bar gear → Settings.
 
 ## Folder structure
@@ -49,7 +50,7 @@ recall/
       │  └─ java/com/recall/app/
       │     ├─ RecallApp.kt
       │     ├─ MainActivity.kt
-      │     ├─ data/{Entities.kt, Dao.kt, AppDatabase.kt, Repository.kt}
+      │     ├─ data/{Entities.kt, Dao.kt, AppDatabase.kt, Repository.kt, DataTransfer.kt, StatsCalculator.kt}
       │     ├─ scheduler/{Ladder.kt, Scheduler.kt}
       │     ├─ work/{DigestWorker.kt, ExportReminderWorker.kt}
       │     ├─ export/ExportImport.kt
@@ -61,7 +62,7 @@ recall/
       │        ├─ library/{LibraryScreen.kt, TopicDetailScreen.kt, TopicDetailViewModel.kt, AddEditScreen.kt, LibraryViewModel.kt}
       │        ├─ stats/{StatsScreen.kt, StatsViewModel.kt}
       │        └─ settings/{SettingsScreen.kt, SettingsViewModel.kt}
-      └─ test/java/com/recall/app/scheduler/SchedulerTest.kt
+      └─ test/java/com/recall/app/{scheduler/SchedulerTest.kt, data/StatsCalculatorTest.kt}
 ```
 `SchedulerTest.kt` is pure JVM (JUnit only; zero Android/Room/Robolectric imports) so Phase 2 passes before Phase 3 exists. `TopicDetailViewModel.kt` is separate from `LibraryViewModel.kt`.
 
@@ -98,23 +99,26 @@ Derived rules:
 - new started = topic whose first review row (DONE or RESET) was written today.
 - on-time = DONE with local done date <= due_date.
 - avg lateness = mean days late across late DONE.
-- reset rate per stage = RESET grouped by from_rung (internal) / displayed per Stage.
+- reset rate per rung = RESET grouped by from_rung / all reviews from that rung.
+- snoozing moves `next_due`, so a snoozed review that is passed by the new date counts as on time; Stats says so.
 - planned counts all due incl. hidden quick items.
 - active topics exclude archived rows and parents with active subtopics.
 - ViewModels expose immutable StateFlow; Repository is sole DB writer; Scheduler is pure.
 
 ## Screens
-- **Today:** header `3 due today · 1 overdue · 2 done`; flat, unboxed, high-contrast AMOLED-friendly tree layout (no heavy cards/chrome, no extra warning badges): System header (small uppercase grey) with subtle vertical connector guides and indentation for TOPIC rows and further indented SUBTOPIC rows; Quick items in a separate flat section below. Row = title, hierarchy shown by indent/connector, overdue badge when late, circular checkbox on the right. Sort overdue first, then due date, quick last. Completed rows dim 40% and sort to bottom without deletion (remain reachable, including under expanders). Caps/expanders (`Show all (N)`) active; `planned` counts all due incl. hidden. Empty state = “Add a topic” button + overdue secondary text if any.
-- **Library:** Systems list root with search bar; counts `System · X topics · Y subtopics · Z quick` (omit zero terms); Quick items top-level entry; Archived row at bottom; drill-down Systems→Topics→Subtopics; search global across active+archived, tap opens detail; archived result badge; FAB context-prefilled. Parent hidden while active subtopics exist; parent searchable.
-- **Add/Edit:** single screen: Title → System dropdown + inline “New system” → Kind → Parent (auto for SUBTOPIC; optional for QUICK) → Note → Save. `+ Add subtopic` button inside Topic detail pre-fills parent. Kind immutable. Delete guards per FK rules above (blocked while any referencing/child row exists, archived included; blocked message states counts).
-- **Topic detail:** title, path, `Stage X/5`, `next in Nd`, repetitions, note, Linked quick items section (if any), last 10 history rows + total, checkbox top-right for Done, overflow-only: Snooze 1d / Snooze 3d / Reset to Stage 1 / Archive / Delete. Archived detail read-only + Unarchive. History rows absolute date (`Jan 12 · Stage 3 · Done|Reset`).
-- **Stats (Tier C):** segmented Today / This Week / This Month (default Week); summary planned/done/% + bar; on-time %, avg lateness, overdue now, new started; Stage distribution S1–S5 with bars labeled `S1 +1d`, `S2 +4d`, `S3 +9d`, `S4 +18d`, `S5 +35d`; Per-system completion; Details expanded by default: 12-week heatmap, 7-day forecast (numeric total above each bar + `T+S / Q` breakdown in subtitle/tooltip), coverage 30d, 8-week trend, reset rate per stage with helper caption `% of reviews at that stage reset back to Stage 1 instead of advancing`; bottom “Export CSV”. No time invested.
-- **Settings:** theme; export JSON + CSV (`systems.csv`, `topics.csv`, `reviews.csv`) via picker + share; import JSON replace with confirm (malformed → no change); notification permission status + red banner if denied; ColorOS battery guidance; Archived access; Clear all data (type DELETE); About. JSON includes daily_stats + settings.
+These describe the Phase 13 target. The code reaches it PR by PR (see Phase 13 below).
+
+- **Today:** sticky header `Overdue · Due now · Remaining` (Remaining = all pending, including rows behind the cap). One flat ledger, oldest due first, cap 5 + `Show all (N)`. Row: title (max 2 lines), system tag (`Untagged` if none), rung, due/overdue status, 48dp **Pass** button on the right edge; right-swipe also passes and has a TalkBack custom action. Tapping the row opens one inline drawer: due date, last reviewed, lapse count, then three equal buttons **Lapse · Snooze · Pass** (Snooze = 1d) and an overflow with Snooze 3d / Archive. Buttons disable while an action runs. The open drawer scrolls into view and the snackbar never covers it. Empty states distinguish “no topics” from “queue clear” and show the next due date.
+- **Library:** system-grouped index with filter chips and rung per topic; search across active and archived; a separate **Drafts** filter with one-tap `Start Day 0`; Archived entry.
+- **Add/Edit:** title + system (inline “New system”), sticky save bar. Primary action `Save` (Draft); secondary `Save & Start Day 0`. No kind, parent or note fields.
+- **Topic detail:** title, rung, next due, lapse count, system tag, review history ledger. Overflow: Snooze 1d / 3d, Archive or Unarchive, Delete (confirm). Lapse/Pass when due.
+- **Stats:** pills Today / This Week / This Month (default Week); one layout with `showDetails` (default **false**). Always visible: planned vs done bar with %, on-time rate, average lateness, overdue now, new started, rung distribution R1–R5 (horizontal bars), per-system completion. `Details (5 more)`: 12-week activity heatmap (84 days), 7-day forecast, coverage 30d (% + active topic count), 8-week completion trend (line), reset rate per rung; Export CSV. No time invested.
+- **Settings:** grouped console: Scheduler & Ladder, Background Workers, Data Transfer (JSON + CSV export, JSON import with confirm), Destructive Actions (type DELETE). Also notification status, ColorOS battery guidance, Archived, About.
 
 ## Notifications
-- One silent digest daily at 06:00 (low importance, no sound). First launch: one-time skippable screen requesting POST_NOTIFICATIONS + ColorOS battery-optimization guidance.
+- One silent digest daily at 06:00 (low importance, no sound). The digest run also opens the day (`openDay`) so unopened days still count towards Planned. First launch: one-time skippable screen requesting POST_NOTIFICATIONS + ColorOS battery-optimization guidance.
 - Digest: `3 topics due today · 1 overdue`; if 0 due but overdue>0: `2 overdue · nothing due today`; if 0 due 0 overdue: `Nothing due — read something new`, suppressed after 3 consecutive 0-due days until due/overdue exists. Never per-topic.
-- Weekly export reminder Sunday 18:00 only if >=1 DONE row that week; deep-links to export sheet. No reminder on zero-progress weeks.
+- Weekly export reminder Sunday 18:00 only if >=1 DONE row that week; deep-links to export sheet. No reminder on zero-progress weeks, or if a backup was exported recently. Both workers retry a few times before waiting for the next slot.
 - `daily_stats`: on first open after midnight set planned/overdue_end/new_started; update done/new_started on actions and overdue_end on next open; undo reconciles per Product rules.
 - ColorOS guidance: concise in-app steps + try OEM battery-settings intents with fallback to `Settings.ACTION_APPLICATION_DETAILS_SETTINGS`; never assume a guaranteed Android 13 OEM API or exact alarm timing.
 
@@ -131,6 +135,26 @@ Derived rules:
 10. **Export/Import + Settings:** `ExportImport.kt`, `SettingsScreen.kt`, `SettingsViewModel.kt`; JSON+CSV, picker/share, replace import, clear data; `ExportReminderWorker.kt`.
 11. **Stats data:** daily_stats snapshot writer on open/actions; overdue_end update; query helpers; undo reconciliation.
 12. **Stats UI:** `StatsScreen.kt`, `StatsViewModel.kt`, `Charts.kt`; all Tier C cards/charts with Stage labels (`S1 +1d`…), forecast totals + `T+S / Q` breakdown, reset-rate caption, segmented ranges, CSV button.
-13. **Optional deferred:** global ladder editor in Settings (validated 2–10 strictly increasing rungs; updates `Ladder.kt` constants and `settings.ladder_days` together; non-retroactive; clamp rung; import/export; tests). Not v1.
+13. **UI overhaul:** six PRs, below.
+14. **Optional deferred:** global ladder editor in Settings (validated strictly increasing intervals; updates `Ladder.kt` constants and `settings.ladder_days` together; non-retroactive; import/export; tests). Not v1.
 
 Each phase must compile and be independently verifiable; do not add features not listed above.
+
+## Phase 13: UI overhaul
+One PR at a time; each must pass CI before the next starts.
+
+1. Signing and CI, repo cleanup, README, this spec, `StatsCalculatorTest`.
+2. Theme and navigation (3 tabs + gear stay).
+3. Today and triage.
+4. Drafts / Day 0 and flattening: 4a schema, migration, export/import; 4b Library, Detail, Add/Edit.
+5. Stats.
+6. Settings, workers, CSV.
+
+### Draft and Day 0 (PR 4)
+- Adding a topic creates a **Draft**: unscheduled, in the library only. **Start Day 0** activates it: R1, `next_due` = activation date + 1.
+- Drafts are excluded in DAO/Repository queries, not only in the UI, from Today and its counts, every Stats figure and denominator, and the digest.
+- `New started` = topics activated on that date (replaces “first review row”).
+- Export/import preserve Draft state. v1 backups stay importable: their topics import as activated, on their creation date.
+
+### Flattening (PR 4)
+Existing subtopics and quick items become ordinary topics without losing schedule or history, so no parent is left hidden from review. From then on there is one kind of item. The subtopic, parent and quick rules above, and the data schema below, describe the code until 4a lands.

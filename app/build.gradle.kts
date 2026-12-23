@@ -5,6 +5,11 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// One fixed signing key, so a new build can install over the old one without wiping data.
+// Both variables unset: Gradle's per-machine debug key is used, as before.
+val keystoreFile: String? = System.getenv("RECALL_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val keystorePassword: String? = System.getenv("RECALL_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.recall.app"
     compileSdk = 34
@@ -15,6 +20,18 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+    }
+
+    signingConfigs {
+        if (keystoreFile != null && keystorePassword != null) {
+            getByName("debug") {
+                storeFile = file(keystoreFile)
+                storeType = "PKCS12"
+                storePassword = keystorePassword
+                keyAlias = "recall"
+                keyPassword = keystorePassword // PKCS12 uses one password for both
+            }
+        }
     }
 
     compileOptions {

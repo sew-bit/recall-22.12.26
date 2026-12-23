@@ -1,5 +1,7 @@
 # ARCHITECTURE.md — Recall
 
+> Phase 13 (see SPEC.md) supersedes this file where they differ. These contracts describe Phases 1–12.
+
 ## 1. Kotlin contracts
 
 Declarations only; bodies are omitted. `rung` is the internal name, and the UI always says `Stage`.
