@@ -149,9 +149,6 @@ private fun Details(data: StatsData) {
 
     Title("Next 7 days")
     BarChart(data.forecast.map { Bar(weekday.format(it.date), it.total) })
-    data.forecast.filter { it.total > 0 }.forEach {
-        Caption("${weekday.format(it.date)}: ${it.breakdown}")
-    }
     Caption("Today includes overdue items. Future reviews are not simulated.")
 
     Title("Coverage, 30 days")

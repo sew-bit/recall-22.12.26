@@ -8,10 +8,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.recall.app.data.ActionResult
 import com.recall.app.data.Repository
 import com.recall.app.data.TodaySnapshot
-import com.recall.app.data.TopicEntity
 import com.recall.app.data.UndoToken
 import com.recall.app.scheduler.ReviewAction
-import com.recall.app.scheduler.SchedItem
 import com.recall.app.scheduler.Scheduler
 import com.recall.app.scheduler.Snooze
 import java.time.Instant
@@ -49,7 +47,8 @@ data class TodayUiState(
     val remaining: Int = 0,
     val rows: List<TodayRow> = emptyList(),
     val expanded: Boolean = false,
-    val hasTopics: Boolean = false,
+    val hasTopics: Boolean = false, // activated topics
+    val hasDrafts: Boolean = false,
     val nextDue: LocalDate? = null
 )
 
@@ -89,7 +88,7 @@ class TodayViewModel(private val repository: Repository) : ViewModel() {
 
     fun pass(row: TodayRow) = perform(row) { repository.markDone(row.id) }
 
-    fun lapse(row: TodayRow) = perform(row) { repository.reset(row.id, requireDue = true) }
+    fun lapse(row: TodayRow) = perform(row) { repository.reset(row.id) }
 
     fun snooze(row: TodayRow, by: Snooze) = perform(row) { repository.snooze(row.id, by) }
 
@@ -127,7 +126,7 @@ class TodayViewModel(private val repository: Repository) : ViewModel() {
     private fun assemble(today: LocalDate, snapshot: TodaySnapshot, open: Boolean): TodayUiState {
         val byId = snapshot.topics.associateBy { it.id }
         val systemNames = snapshot.systems.associate { it.id to it.name }
-        val items = snapshot.topics.map { it.toSchedItem() }
+        val items = snapshot.topics.mapNotNull { it.toSchedItem() }
         val pending = Scheduler.ledger(items, today)
         val history = snapshot.reviews.groupBy { it.topicId }
         val zone = ZoneId.systemDefault()
@@ -156,21 +155,12 @@ class TodayViewModel(private val repository: Repository) : ViewModel() {
             rows = rows,
             expanded = open,
             hasTopics = snapshot.topics.any { it.archivedAt == null },
+            hasDrafts = snapshot.hasDrafts,
             nextDue = items
-                .filter { it.nextDue > today && Scheduler.isSchedulable(it, items) }
+                .filter { it.nextDue > today && Scheduler.isSchedulable(it) }
                 .minOfOrNull { it.nextDue }
         )
     }
-
-    private fun TopicEntity.toSchedItem() = SchedItem(
-        id = id,
-        kind = kind,
-        parentId = parentId,
-        rung = rung,
-        nextDue = LocalDate.parse(nextDue),
-        archived = archivedAt != null,
-        createdAt = createdAt
-    )
 
     companion object {
         fun factory(repository: Repository): ViewModelProvider.Factory = viewModelFactory {

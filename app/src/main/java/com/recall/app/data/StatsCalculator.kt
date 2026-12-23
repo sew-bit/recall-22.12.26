@@ -1,9 +1,7 @@
 package com.recall.app.data
 
-import com.recall.app.scheduler.Kind
 import com.recall.app.scheduler.Ladder
 import com.recall.app.scheduler.ReviewAction
-import com.recall.app.scheduler.SchedItem
 import com.recall.app.scheduler.Scheduler
 import java.time.DayOfWeek
 import java.time.Instant
@@ -19,7 +17,7 @@ object StatsCalculator {
     private const val FORECAST_DAYS = 7
     private const val TREND_WEEKS = 8
     private const val COVERAGE_DAYS = 30
-    private const val NO_SYSTEM = "No system"
+    private const val NO_SYSTEM = "Untagged"
 
     private class Review(val row: ReviewEntity, val date: LocalDate)
 
@@ -45,13 +43,9 @@ object StatsCalculator {
         val doneInRange = done.filter { it.date in start..today }
         val doneByDate = done.groupingBy { it.date }.eachCount()
 
-        val items = topics.map {
-            SchedItem(
-                it.id, it.kind, it.parentId, it.rung, LocalDate.parse(it.nextDue),
-                it.archivedAt != null, it.createdAt
-            )
-        }
-        val active = items.filter { Scheduler.isSchedulable(it, items) }
+        // Drafts have no schedule: they are in no figure and no denominator.
+        val scheduled = topics.filter { !it.isDraft }
+        val active = scheduled.mapNotNull { it.toSchedItem() }.filter(Scheduler::isSchedulable)
         val due = active.filter { !it.nextDue.isAfter(today) }
 
         // Daily snapshots: an item carried over counts once for each day it was planned.
@@ -76,16 +70,15 @@ object StatsCalculator {
         val covered = done.filter { it.date in coverageStart..today }
             .mapTo(HashSet()) { it.row.topicId }
 
-        val firstReview = dated.groupBy { it.row.topicId }
-            .map { (_, rows) -> rows.minOf { it.date } }
-
         return StatsData(
             planned = days.sumOf { it.planned },
             done = days.sumOf { it.done },
             onTimePercent = percent(doneInRange.size - late.size, doneInRange.size),
             avgLatenessDays = if (late.isEmpty()) null else late.average(),
             overdueNow = due.count { it.nextDue < today },
-            newStarted = firstReview.count { it in start..today },
+            newStarted = scheduled.count { topic ->
+                topic.activatedOn?.let { LocalDate.parse(it) in start..today } == true
+            },
             stageCounts = (Ladder.MIN_RUNG..Ladder.MAX_RUNG).map { rung ->
                 active.count { it.rung == rung }
             },
@@ -98,11 +91,7 @@ object StatsCalculator {
                 val date = today.plusDays(offset.toLong())
                 // Today's bar carries the overdue items. Later reviews are not simulated.
                 val rows = if (offset == 0) due else active.filter { it.nextDue == date }
-                ForecastDay(
-                    date,
-                    topicsAndSubtopics = rows.count { it.kind != Kind.QUICK },
-                    quick = rows.count { it.kind == Kind.QUICK }
-                )
+                ForecastDay(date, rows.size)
             },
             coverage30dPercent = percent(active.count { it.id in covered }, active.size),
             trend = (TREND_WEEKS - 1 downTo 0).map { back ->

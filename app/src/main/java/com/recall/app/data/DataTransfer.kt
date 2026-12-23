@@ -2,7 +2,6 @@ package com.recall.app.data
 
 import androidx.room.withTransaction
 import com.recall.app.scheduler.Ladder
-import com.recall.app.scheduler.SchedItem
 import com.recall.app.scheduler.Scheduler
 import java.time.Clock
 import java.time.DayOfWeek
@@ -25,19 +24,7 @@ class DataTransfer(
 
     /** Uncapped counts, computed the same way as the Today header. */
     suspend fun digestCounts(today: LocalDate): DigestCounts {
-        val items = topics.getAll().map {
-            SchedItem(
-                id = it.id,
-                kind = it.kind,
-                parentId = it.parentId,
-                rung = it.rung,
-                nextDue = LocalDate.parse(it.nextDue),
-                archived = it.archivedAt != null,
-                createdAt = it.createdAt
-            )
-        }
-        val due = Scheduler.dueSet(items, today)
-        val all = due.tree + due.quick
+        val all = Scheduler.ledger(topics.getScheduled().mapNotNull { it.toSchedItem() }, today)
         return DigestCounts(
             dueToday = all.count { it.nextDue == today },
             overdue = all.count { it.nextDue < today }
@@ -91,9 +78,7 @@ class DataTransfer(
         db.withTransaction {
             deleteEverything()
             snapshot.systems.forEach { systems.insert(it) }
-            val (roots, children) = snapshot.topics.partition { it.parentId == null }
-            roots.forEach { topics.insert(it) }
-            children.forEach { topics.insert(it) }
+            snapshot.topics.forEach { topics.insert(it) }
             snapshot.reviews.forEach { reviews.insert(it) }
             snapshot.dailyStats.forEach { dailyStats.upsert(it) }
             snapshot.settings.forEach { settings.put(it) }
@@ -108,11 +93,10 @@ class DataTransfer(
         }
     }
 
-    // Delete order matters: the self-referencing RESTRICT needs children removed first.
+    // Delete order matters: topics before the systems they reference.
     private suspend fun deleteEverything() {
         reviews.deleteAll()
-        topics.deleteAllChildren()
-        topics.deleteAllRemaining()
+        topics.deleteAll()
         systems.deleteAll()
         dailyStats.deleteAll()
         settings.deleteAll()
@@ -120,7 +104,7 @@ class DataTransfer(
 
     // ladder_days is metadata; it always reflects Ladder.kt, never an imported value.
     private suspend fun seedRequiredSettings() {
-        settings.put(SettingEntity("schema_version", "1"))
+        settings.put(SettingEntity("schema_version", "2"))
         settings.put(SettingEntity("ladder_days", Ladder.intervals.joinToString(",")))
     }
 

@@ -13,7 +13,6 @@ import com.recall.app.data.ReviewEntity
 import com.recall.app.data.SettingEntity
 import com.recall.app.data.SystemEntity
 import com.recall.app.data.TopicEntity
-import com.recall.app.scheduler.Kind
 import com.recall.app.scheduler.Ladder
 import com.recall.app.scheduler.ReviewAction
 import java.io.ByteArrayOutputStream
@@ -21,13 +20,16 @@ import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
 /** Backup format: JSON is complete and importable; CSV is for reading elsewhere. */
 object ExportImport {
-    private const val SCHEMA_VERSION = 1
+    private const val SCHEMA_VERSION = 2
+    private const val FLAT_V1 = 1 // had kinds and parents, and no Drafts
+    private val V1_KINDS = setOf("TOPIC", "SUBTOPIC", "QUICK")
     private const val MAX_IMPORT_BYTES = 20 * 1024 * 1024
     const val JSON_MIME = "application/json"
     private const val CSV_MIME = "text/csv"
@@ -43,13 +45,12 @@ object ExportImport {
         .put("topics", array(snapshot.topics) {
             JSONObject()
                 .put("id", it.id)
-                .put("kind", it.kind.name)
                 .put("title", it.title)
                 .put("system_id", orNull(it.systemId))
-                .put("parent_id", orNull(it.parentId))
                 .put("note", orNull(it.note))
                 .put("rung", it.rung)
-                .put("next_due", it.nextDue)
+                .put("next_due", orNull(it.nextDue))
+                .put("activated_on", orNull(it.activatedOn))
                 .put("archived_at", orNull(it.archivedAt))
                 .put("created_at", it.createdAt)
         })
@@ -75,30 +76,43 @@ object ExportImport {
         })
         .toString(2)
 
-    /** Parses and fully validates. Throws on any problem, before the database is touched. */
-    fun fromJson(text: String): ExportSnapshot {
+    /**
+     * Parses and fully validates. Throws on any problem, before the database is touched.
+     * A version 1 backup is flattened: every item becomes an ordinary topic that keeps its
+     * schedule and history, activated on its creation date in [zone].
+     */
+    fun fromJson(text: String, zone: ZoneId = ZoneId.systemDefault()): ExportSnapshot {
         val tokener = JSONTokener(text.removePrefix("\uFEFF"))
         val root = tokener.nextValue() as? JSONObject
         require(root != null) { "Not a JSON object" }
         require(tokener.nextClean() == '\u0000') { "Unexpected data after JSON" }
-        require(root.long("schema_version") == SCHEMA_VERSION.toLong()) { "Unsupported version" }
+        val version = root.long("schema_version")
+        require(version == SCHEMA_VERSION.toLong() || version == FLAT_V1.toLong()) {
+            "Unsupported version"
+        }
+        val isV1 = version == FLAT_V1.toLong()
 
         val snapshot = ExportSnapshot(
             systems = root.objects("systems") {
                 SystemEntity(it.string("id"), it.string("name"), it.int("sort_order"))
             },
             topics = root.objects("topics") {
+                val createdAt = it.long("created_at")
+                if (isV1) require(it.string("kind") in V1_KINDS) { "Unknown kind" }
                 TopicEntity(
                     id = it.string("id"),
-                    kind = Kind.valueOf(it.string("kind")),
                     title = it.string("title"),
                     systemId = it.stringOrNull("system_id"),
-                    parentId = it.stringOrNull("parent_id"),
                     note = it.stringOrNull("note"),
                     rung = it.int("rung"),
-                    nextDue = it.date("next_due"),
+                    nextDue = if (isV1) it.date("next_due") else it.dateOrNull("next_due"),
+                    activatedOn = if (isV1) {
+                        Instant.ofEpochMilli(createdAt).atZone(zone).toLocalDate().toString()
+                    } else {
+                        it.dateOrNull("activated_on")
+                    },
                     archivedAt = it.longOrNull("archived_at"),
-                    createdAt = it.long("created_at")
+                    createdAt = createdAt
                 )
             },
             reviews = root.objects("reviews") {
@@ -148,21 +162,13 @@ object ExportImport {
             require(topic.title.isNotBlank()) { "Blank title" }
             require(topic.rung in rungs) { "Stage out of range" }
             require(topic.systemId == null || topic.systemId in systemIds) { "Unknown system" }
-            val parent = topic.parentId?.let { id ->
-                val found = requireNotNull(topics[id]) { "Unknown parent" }
-                require(found.kind == Kind.TOPIC && found.parentId == null) { "Bad parent" }
-                found
-            }
-            when (topic.kind) {
-                Kind.TOPIC -> require(parent == null && topic.systemId != null) { "Bad topic" }
-                Kind.SUBTOPIC -> require(parent != null && topic.systemId == parent.systemId) {
-                    "Bad subtopic"
-                }
-                Kind.QUICK -> Unit
+            require((topic.nextDue == null) == (topic.activatedOn == null)) {
+                "Half-scheduled topic"
             }
         }
         s.reviews.forEach { review ->
-            require(review.topicId in topics) { "Review without topic" }
+            val topic = requireNotNull(topics[review.topicId]) { "Review without topic" }
+            require(!topic.isDraft) { "Review of a draft" }
             require(review.fromRung == null || review.fromRung in rungs) { "Stage out of range" }
         }
         s.dailyStats.forEach {
@@ -205,6 +211,9 @@ object ExportImport {
     private fun JSONObject.date(key: String): String =
         string(key).also { LocalDate.parse(it) }
 
+    private fun JSONObject.dateOrNull(key: String): String? =
+        if (isNull(key)) null else date(key)
+
     // ---- CSV ----
 
     /** File name to content, in the order systems, topics, reviews. */
@@ -215,13 +224,13 @@ object ExportImport {
         ),
         "topics.csv" to csv(
             listOf(
-                "id", "kind", "title", "system_id", "parent_id", "note",
-                "stage", "next_due", "archived_at", "created_at"
+                "id", "title", "system_id", "note", "stage", "next_due",
+                "activated_on", "archived_at", "created_at"
             ),
             snapshot.topics.map {
                 listOf(
-                    it.id, it.kind.name, it.title, it.systemId, it.parentId, it.note,
-                    it.rung, it.nextDue, it.archivedAt, it.createdAt
+                    it.id, it.title, it.systemId, it.note, it.rung, it.nextDue,
+                    it.activatedOn, it.archivedAt, it.createdAt
                 )
             }
         ),

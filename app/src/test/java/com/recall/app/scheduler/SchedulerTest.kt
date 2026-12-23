@@ -17,13 +17,11 @@ private val TODAY: LocalDate = LocalDate.of(2026, 1, 10)
 
 private fun item(
     id: String,
-    kind: Kind = Kind.TOPIC,
-    parentId: String? = null,
     rung: Int = 1,
     nextDue: LocalDate = TODAY,
     archived: Boolean = false,
     createdAt: Long = 0L
-) = SchedItem(id, kind, parentId, rung, nextDue, archived, createdAt)
+) = SchedItem(id, rung, nextDue, archived, createdAt)
 
 private fun ids(rows: List<SchedItem>) = rows.map { it.id }
 
@@ -120,7 +118,7 @@ class SchedulerTest {
 
         @Test
         fun collapsedShowsFiveMostOverdue() {
-            val capped = Scheduler.cap(Scheduler.dueSet(overdue.reversed(), TODAY).tree, false)
+            val capped = Scheduler.cap(Scheduler.ledger(overdue.reversed(), TODAY), false)
             assertEquals(listOf("t1", "t2", "t3", "t4", "t5"), ids(capped.visible))
             assertEquals(listOf("t6", "t7", "t8"), ids(capped.hidden))
         }
@@ -141,23 +139,19 @@ class SchedulerTest {
         @Test
         fun sameDueDateOrdersByCreation() {
             val rows = listOf(item("late", createdAt = 2), item("early", createdAt = 1))
-            assertEquals(listOf("early", "late"), ids(Scheduler.dueSet(rows, TODAY).tree))
+            assertEquals(listOf("early", "late"), ids(Scheduler.ledger(rows, TODAY)))
         }
     }
 
     /** (e) Planned includes hidden rows. */
     class Planned {
         @Test
-        fun countsEveryDueRowInBothSections() {
-            val rows = (1..7).map { item("t$it") } +
-                (1..4).map { item("s$it", Kind.SUBTOPIC, parentId = "p") } +
-                (1..6).map { item("q$it", Kind.QUICK) } +
-                item("future", nextDue = TODAY.plusDays(1))
+        fun countsEveryDueRowBeyondTheCap() {
+            val rows = (1..17).map { item("t$it") } + item("future", nextDue = TODAY.plusDays(1))
 
-            val due = Scheduler.dueSet(rows, TODAY)
-            assertEquals(11, due.tree.size)
-            assertEquals(6, due.quick.size)
-            assertEquals(1, Scheduler.cap(due.quick, false).hidden.size)
+            val due = Scheduler.ledger(rows, TODAY)
+            assertEquals(17, due.size)
+            assertEquals(12, Scheduler.cap(due, false).hidden.size)
             assertEquals(17, Scheduler.planned(rows, TODAY))
         }
     }
@@ -165,77 +159,12 @@ class SchedulerTest {
     /** (f) Archive hides from due. */
     class Archive {
         @Test
-        fun archivedRowsOfEveryKindAreExcluded() {
-            val rows = Kind.values().map { item(it.name, it, archived = true) }
-            assertTrue(rows.none { Scheduler.isSchedulable(it, rows) })
-            assertEquals(DueSet(emptyList(), emptyList()), Scheduler.dueSet(rows, TODAY))
-            assertEquals(0, Scheduler.planned(rows, TODAY))
-        }
-    }
-
-    /** (g) Parent hidden while it has active subtopics. */
-    class ParentVisibility {
-        private val parent = item("p", rung = 3, nextDue = TODAY.minusDays(2))
-        private val first = item("a", Kind.SUBTOPIC, parentId = "p")
-        private val second = item("b", Kind.SUBTOPIC, parentId = "p")
-
-        @Test
-        fun activeSubtopicHidesParent() {
-            val rows = listOf(parent, first, second.copy(archived = true))
-            assertFalse(Scheduler.isSchedulable(parent, rows))
-            assertEquals(listOf("a"), ids(Scheduler.dueSet(rows, TODAY).tree))
-        }
-
-        @Test
-        fun subtopicNotYetDueStillHidesParent() {
-            val rows = listOf(parent, first.copy(nextDue = TODAY.plusDays(5)))
-            assertTrue(Scheduler.dueSet(rows, TODAY).tree.isEmpty())
-        }
-
-        @Test
-        fun parentResumesUnchangedWhenAllSubtopicsArchived() {
-            val rows = listOf(parent, first.copy(archived = true), second.copy(archived = true))
-            assertEquals(listOf(parent), Scheduler.dueSet(rows, TODAY).tree)
-        }
-
-        @Test
-        fun parentResumesWhenSubtopicsDeleted() {
-            assertEquals(listOf(parent), Scheduler.dueSet(listOf(parent), TODAY).tree)
-        }
-
-        @Test
-        fun quickChildNeverHidesParent() {
-            val quick = item("q", Kind.QUICK, parentId = "p")
-            val due = Scheduler.dueSet(listOf(parent, quick), TODAY)
-            assertEquals(listOf("p"), ids(due.tree))
-            assertEquals(listOf("q"), ids(due.quick))
-        }
-    }
-
-    /** (h) New-started first-row rule. */
-    class NewStarted {
-        private val zone: ZoneId = ZoneOffset.UTC
-        private val today = Instant.parse("2026-01-10T09:00:00Z")
-        private val yesterday = Instant.parse("2026-01-09T09:00:00Z")
-
-        @Test
-        fun onlyTopicsWhoseFirstRowIsOnDateCount() {
-            val reviews = listOf(
-                ReviewFact("doneFirst", ReviewAction.DONE, today),
-                ReviewFact("resetFirst", ReviewAction.RESET, today),
-                ReviewFact("resetFirst", ReviewAction.DONE, today.plusSeconds(60)),
-                ReviewFact("older", ReviewAction.DONE, today),
-                ReviewFact("older", ReviewAction.RESET, yesterday)
-            )
-            assertEquals(
-                setOf("doneFirst", "resetFirst"),
-                Scheduler.newStartedIds(reviews, TODAY, zone)
-            )
-        }
-
-        @Test
-        fun noReviewsMeansNothingStarted() {
-            assertTrue(Scheduler.newStartedIds(emptyList(), TODAY, zone).isEmpty())
+        fun archivedRowsAreExcluded() {
+            val rows = listOf(item("gone", archived = true), item("kept"))
+            assertFalse(Scheduler.isSchedulable(rows.first()))
+            assertTrue(Scheduler.isSchedulable(rows.last()))
+            assertEquals(listOf("kept"), ids(Scheduler.ledger(rows, TODAY)))
+            assertEquals(1, Scheduler.planned(rows, TODAY))
         }
     }
 
@@ -250,15 +179,6 @@ class SchedulerTest {
             assertEquals(TODAY.minusDays(1), Scheduler.localDate(beforeMidnight, addis))
             assertEquals(TODAY, Scheduler.localDate(midnight, addis))
             assertEquals(TODAY.minusDays(1), Scheduler.localDate(midnight, ZoneOffset.UTC))
-        }
-
-        @Test
-        fun newStartedSplitsAtLocalMidnight() {
-            val reviews = listOf(
-                ReviewFact("before", ReviewAction.DONE, beforeMidnight),
-                ReviewFact("after", ReviewAction.DONE, midnight)
-            )
-            assertEquals(setOf("after"), Scheduler.newStartedIds(reviews, TODAY, addis))
         }
 
         @Test

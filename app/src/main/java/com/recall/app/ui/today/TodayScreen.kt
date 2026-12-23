@@ -84,7 +84,16 @@ fun TodayScreen(
         Column(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 state.loading -> Unit
-                !state.hasTopics -> EmptyState("No topics yet") {
+                !state.hasTopics -> EmptyState(
+                    if (state.hasDrafts) "Nothing started yet" else "No topics yet"
+                ) {
+                    if (state.hasDrafts) {
+                        Text(
+                            text = "Start Day 0 from Library → Drafts",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Button(onClick = onAddTopic) { Text("Add a topic") }
                 }
                 state.remaining == 0 -> EmptyState("Queue clear") {

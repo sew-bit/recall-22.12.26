@@ -14,16 +14,6 @@ interface SystemDao {
     @Query("SELECT * FROM systems ORDER BY sort_order")
     fun observeAll(): Flow<List<SystemEntity>>
 
-    @Query(
-        """SELECT s.id AS id, s.name AS name,
-        COUNT(CASE WHEN t.kind='TOPIC' AND t.archived_at IS NULL THEN 1 END) AS topics,
-        COUNT(CASE WHEN t.kind='SUBTOPIC' AND t.archived_at IS NULL THEN 1 END) AS subtopics,
-        COUNT(CASE WHEN t.kind='QUICK' AND t.archived_at IS NULL THEN 1 END) AS quick
-        FROM systems s LEFT JOIN topics t ON t.system_id = s.id
-        GROUP BY s.id ORDER BY s.sort_order"""
-    )
-    fun observeCounts(): Flow<List<SystemCounts>>
-
     @Query("SELECT * FROM systems")
     suspend fun getAll(): List<SystemEntity>
 
@@ -43,6 +33,9 @@ interface SystemDao {
     suspend fun deleteAll()
 }
 
+// A Draft (activated_on IS NULL) is library-only. Due, stats and digest code reads the
+// *Scheduled queries, so a Draft is never even loaded there.
+
 @Dao
 interface TopicDao {
     @Query("SELECT * FROM topics")
@@ -51,6 +44,15 @@ interface TopicDao {
     @Query("SELECT * FROM topics")
     suspend fun getAll(): List<TopicEntity>
 
+    @Query("SELECT * FROM topics WHERE activated_on IS NOT NULL")
+    fun observeScheduled(): Flow<List<TopicEntity>>
+
+    @Query("SELECT * FROM topics WHERE activated_on IS NOT NULL")
+    suspend fun getScheduled(): List<TopicEntity>
+
+    @Query("SELECT COUNT(*) FROM topics WHERE activated_on IS NULL AND archived_at IS NULL")
+    fun observeDraftCount(): Flow<Int>
+
     @Query("SELECT * FROM topics WHERE id = :id")
     fun observeById(id: String): Flow<TopicEntity?>
 
@@ -58,36 +60,10 @@ interface TopicDao {
     suspend fun getById(id: String): TopicEntity?
 
     @Query(
-        """SELECT * FROM topics WHERE system_id = :systemId AND kind = 'TOPIC'
-        AND (archived_at IS NULL OR EXISTS(SELECT 1 FROM topics c
-             WHERE c.parent_id = topics.id AND c.archived_at IS NULL))
-        ORDER BY title"""
-    )
-    fun observeSystemTopics(systemId: String): Flow<List<TopicEntity>>
-
-    @Query("SELECT * FROM topics WHERE parent_id = :parentId AND archived_at IS NULL ORDER BY title")
-    fun observeChildren(parentId: String): Flow<List<TopicEntity>>
-
-    @Query("SELECT * FROM topics WHERE kind = 'QUICK' AND archived_at IS NULL ORDER BY title")
-    fun observeQuick(): Flow<List<TopicEntity>>
-
-    @Query("SELECT * FROM topics WHERE archived_at IS NOT NULL ORDER BY archived_at DESC")
-    fun observeArchived(): Flow<List<TopicEntity>>
-
-    @Query("SELECT * FROM topics WHERE title LIKE '%' || :q || '%' ORDER BY title")
-    fun search(q: String): Flow<List<TopicEntity>>
-
-    @Query(
         """SELECT COUNT(CASE WHEN archived_at IS NULL THEN 1 END) AS active,
         COUNT(archived_at) AS archived FROM topics WHERE system_id = :systemId"""
     )
     suspend fun countBySystem(systemId: String): RefCounts
-
-    @Query(
-        """SELECT COUNT(CASE WHEN archived_at IS NULL THEN 1 END) AS active,
-        COUNT(archived_at) AS archived FROM topics WHERE parent_id = :parentId"""
-    )
-    suspend fun countByParent(parentId: String): RefCounts
 
     @Insert
     suspend fun insert(topic: TopicEntity)
@@ -98,20 +74,21 @@ interface TopicDao {
     @Query("UPDATE topics SET rung = :rung, next_due = :nextDue WHERE id = :id")
     suspend fun updateSchedule(id: String, rung: Int, nextDue: String)
 
+    /** Start Day 0. Does nothing to a topic that is already activated or is archived. */
+    @Query(
+        """UPDATE topics SET activated_on = :activatedOn, rung = :rung, next_due = :nextDue
+        WHERE id = :id AND activated_on IS NULL AND archived_at IS NULL"""
+    )
+    suspend fun activate(id: String, activatedOn: String, rung: Int, nextDue: String): Int
+
     @Query("UPDATE topics SET archived_at = :archivedAt WHERE id = :id")
     suspend fun setArchivedAt(id: String, archivedAt: Long?)
-
-    @Query("UPDATE topics SET system_id = :systemId WHERE parent_id = :parentId AND kind = 'SUBTOPIC'")
-    suspend fun moveSubtopics(parentId: String, systemId: String)
 
     @Query("DELETE FROM topics WHERE id = :id")
     suspend fun deleteById(id: String): Int
 
-    @Query("DELETE FROM topics WHERE parent_id IS NOT NULL")
-    suspend fun deleteAllChildren()
-
     @Query("DELETE FROM topics")
-    suspend fun deleteAllRemaining()
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -125,20 +102,11 @@ interface ReviewDao {
     @Query("SELECT EXISTS(SELECT 1 FROM reviews WHERE id = :id)")
     suspend fun exists(id: String): Boolean
 
-    @Query("SELECT * FROM reviews WHERE topic_id = :topicId ORDER BY done_at DESC LIMIT 10")
-    fun observeRecent(topicId: String): Flow<List<ReviewEntity>>
-
-    @Query("SELECT COUNT(*) FROM reviews WHERE topic_id = :topicId")
-    fun observeTotal(topicId: String): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM reviews WHERE topic_id = :topicId AND action = 'DONE'")
-    fun observeRepetitions(topicId: String): Flow<Int>
+    @Query("SELECT * FROM reviews WHERE topic_id = :topicId ORDER BY done_at DESC")
+    fun observeForTopic(topicId: String): Flow<List<ReviewEntity>>
 
     @Query("SELECT COUNT(*) FROM reviews WHERE action = 'DONE' AND done_at >= :from AND done_at < :until")
     suspend fun countDone(from: Long, until: Long): Int
-
-    @Query("SELECT topic_id AS topicId, MIN(done_at) AS firstAt FROM reviews GROUP BY topic_id")
-    suspend fun firstReviews(): List<FirstReview>
 
     @Query("SELECT * FROM reviews")
     fun observeAll(): Flow<List<ReviewEntity>>

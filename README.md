@@ -55,6 +55,10 @@ gradle assembleDebug
 
 To sign a local build with the same key, set `RECALL_KEYSTORE_FILE` (absolute path to `recall.p12`) and `RECALL_KEYSTORE_PASSWORD` first. The APK is at `app/build/outputs/apk/debug/recall-debug.apk`.
 
+## Upgrading from a build without Drafts
+
+The database layout changed and old data is **not** carried over: the first launch starts empty. Save JSON first if you might want it back, then import it.
+
 ## Install
 
 Unzip the downloaded artifact, open the APK on the phone, and allow installation from that app when asked.
@@ -71,6 +75,8 @@ Later builds signed with the same key install straight over the old one.
 ## Restore
 
 Gear icon → **Import JSON** → pick the backup → **Replace**. Import replaces all data; a malformed file changes nothing.
+
+Backups from before drafts (schema 1) still import: every subtopic and quick item becomes an ordinary topic with its schedule and history.
 
 After a fresh install, allow notifications again and re-check the ColorOS battery setting (Settings screen).
 

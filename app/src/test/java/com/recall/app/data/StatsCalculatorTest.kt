@@ -1,6 +1,5 @@
 package com.recall.app.data
 
-import com.recall.app.scheduler.Kind
 import com.recall.app.scheduler.ReviewAction
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -18,14 +17,18 @@ private fun topic(
     id: String,
     rung: Int = 1,
     nextDue: LocalDate = TODAY.plusDays(30),
-    kind: Kind = Kind.TOPIC,
     systemId: String? = "cardio",
-    parentId: String? = null,
-    archived: Boolean = false
+    archived: Boolean = false,
+    activatedOn: LocalDate = TODAY.minusDays(100)
 ) = TopicEntity(
-    id = id, kind = kind, title = id, systemId = systemId, parentId = parentId, note = null,
-    rung = rung, nextDue = nextDue.toString(),
+    id = id, title = id, systemId = systemId, note = null,
+    rung = rung, nextDue = nextDue.toString(), activatedOn = activatedOn.toString(),
     archivedAt = if (archived) 1L else null, createdAt = 0L
+)
+
+private fun draft(id: String, systemId: String? = "cardio") = TopicEntity(
+    id = id, title = id, systemId = systemId, note = null, rung = 1,
+    nextDue = null, activatedOn = null, archivedAt = null, createdAt = 0L
 )
 
 private var reviewIds = 0
@@ -102,8 +105,8 @@ class StatsCalculatorTest {
         val topics = listOf(topic("a"))
         val utc = stats(StatsRange.TODAY, topics, late)
         val nairobi = stats(StatsRange.TODAY, topics, late, zone = ZoneId.of("Africa/Nairobi"))
-        assertEquals(0, utc.newStarted)
-        assertEquals(1, nairobi.newStarted)
+        assertEquals(0, utc.heatmap.last().done)
+        assertEquals(1, nairobi.heatmap.last().done)
     }
 
     @Test
@@ -121,30 +124,43 @@ class StatsCalculatorTest {
     }
 
     @Test
-    fun newStartedMeansTheFirstReviewFallsInRange() {
-        val reviews = listOf(
-            review("old", MONDAY.minusDays(7)),
-            review("old", TODAY),
-            review("lapsedFirst", MONDAY, ReviewAction.RESET),
-            review("fresh", TODAY)
+    fun newStartedCountsActivationDatesInRange() {
+        val topics = listOf(
+            topic("monday", activatedOn = MONDAY),
+            topic("today", activatedOn = TODAY),
+            topic("lastWeek", activatedOn = MONDAY.minusDays(1)),
+            topic("archivedToday", activatedOn = TODAY, archived = true),
+            draft("unstarted")
         )
-        assertEquals(2, stats(reviews = reviews).newStarted)
+        assertEquals(3, stats(StatsRange.WEEK, topics).newStarted)
+        assertEquals(2, stats(StatsRange.TODAY, topics).newStarted)
     }
 
     @Test
-    fun archivedTopicsAndHiddenParentsAreLeftOut() {
+    fun draftsAreInNoFigureOrDenominator() {
+        val data = stats(
+            topics = listOf(topic("live", nextDue = TODAY), draft("d1"), draft("d2", null)),
+            reviews = listOf(review("live", TODAY))
+        )
+        assertEquals(listOf(1, 0, 0, 0, 0), data.stageCounts)
+        assertEquals(0, data.overdueNow)
+        assertEquals(1, data.forecast.sumOf { it.total })
+        assertEquals(100, data.coverage30dPercent)
+        assertEquals(listOf(SystemCompletion("Cardiology", 1, 2)), data.perSystem)
+    }
+
+    @Test
+    fun archivedTopicsAreLeftOut() {
         val overdue = TODAY.minusDays(1)
         val topics = listOf(
-            topic("parent", rung = 2, nextDue = overdue),
-            topic("child", rung = 3, nextDue = overdue, kind = Kind.SUBTOPIC, parentId = "parent"),
-            topic("quick", rung = 5, nextDue = TODAY, kind = Kind.QUICK, systemId = null),
+            topic("late", rung = 3, nextDue = overdue),
+            topic("now", rung = 5, nextDue = TODAY, systemId = null),
             topic("gone", rung = 1, nextDue = overdue, archived = true)
         )
         val data = stats(topics = topics)
         assertEquals(listOf(0, 0, 1, 0, 1), data.stageCounts)
         assertEquals(1, data.overdueNow)
-        assertEquals(1, data.forecast.first().topicsAndSubtopics)
-        assertEquals(1, data.forecast.first().quick)
+        assertEquals(2, data.forecast.first().total)
     }
 
     @Test
@@ -152,11 +168,11 @@ class StatsCalculatorTest {
         val topics = listOf(
             topic("passed"),
             topic("waiting", nextDue = TODAY),
-            topic("loose", nextDue = TODAY, kind = Kind.QUICK, systemId = null)
+            topic("loose", nextDue = TODAY, systemId = null)
         )
         val data = stats(topics = topics, reviews = listOf(review("passed", TODAY)))
         assertEquals(
-            listOf(SystemCompletion("Cardiology", 1, 2), SystemCompletion("No system", 0, 1)),
+            listOf(SystemCompletion("Cardiology", 1, 2), SystemCompletion("Untagged", 0, 1)),
             data.perSystem
         )
     }

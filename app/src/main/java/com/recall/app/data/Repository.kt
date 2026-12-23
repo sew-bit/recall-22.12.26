@@ -1,14 +1,12 @@
 package com.recall.app.data
 
 import androidx.room.withTransaction
-import com.recall.app.scheduler.Kind
+import com.recall.app.scheduler.Ladder
 import com.recall.app.scheduler.ReviewAction
-import com.recall.app.scheduler.SchedItem
 import com.recall.app.scheduler.Schedule
 import com.recall.app.scheduler.Scheduler
 import com.recall.app.scheduler.Snooze
 import java.time.Clock
-import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -17,23 +15,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 
-data class TopicDraft(
-    val title: String,
-    val kind: Kind,
-    val systemId: String?,
-    val parentId: String?,
-    val note: String?
-)
+data class TopicDraft(val title: String, val systemId: String?)
 
 sealed interface SaveResult {
     data class Saved(val id: String) : SaveResult
     data class Invalid(val reason: InvalidReason) : SaveResult
 }
 
-enum class InvalidReason {
-    BLANK_TITLE, BLANK_NAME, DUPLICATE_NAME, SYSTEM_REQUIRED,
-    PARENT_REQUIRED, BAD_PARENT, KIND_CHANGED
-}
+enum class InvalidReason { BLANK_TITLE, BLANK_NAME, DUPLICATE_NAME, UNKNOWN_SYSTEM }
 
 sealed interface DeleteResult {
     data object Deleted : DeleteResult
@@ -75,21 +64,24 @@ sealed interface ActionResult {
 
 enum class UndoResult { RESTORED, STALE }
 
+/** [topics] holds activated topics only; Drafts are reported as a yes/no. */
 data class TodaySnapshot(
     val systems: List<SystemEntity>,
     val topics: List<TopicEntity>,
-    val reviews: List<ReviewEntity>
+    val reviews: List<ReviewEntity>,
+    val hasDrafts: Boolean
 )
 
+data class LibrarySnapshot(
+    val systems: List<SystemEntity>,
+    val topics: List<TopicEntity>
+)
+
+/** [reviews] is newest first. */
 data class TopicDetail(
     val topic: TopicEntity,
     val systemName: String?,
-    val parentTitle: String?,
-    val linkedQuick: List<TopicEntity>,
-    val recent: List<ReviewEntity>,
-    val totalReviews: Int,
-    val repetitions: Int,
-    val schedulable: Boolean
+    val reviews: List<ReviewEntity>
 )
 
 data class DigestCounts(val dueToday: Int, val overdue: Int)
@@ -110,10 +102,7 @@ data class WeekValue(val weekStart: LocalDate, val done: Int)
 
 data class SystemCompletion(val systemName: String, val done: Int, val planned: Int)
 
-data class ForecastDay(val date: LocalDate, val topicsAndSubtopics: Int, val quick: Int) {
-    val total: Int get() = topicsAndSubtopics + quick
-    val breakdown: String get() = "T+S $topicsAndSubtopics / Q $quick"
-}
+data class ForecastDay(val date: LocalDate, val total: Int)
 
 data class StatsData(
     val planned: Int,
@@ -146,60 +135,37 @@ class Repository(
     fun observeToday(): Flow<TodaySnapshot> =
         combine(
             systems.observeAll(),
-            topics.observeAll(),
-            reviews.observeAll()
-        ) { allSystems, allTopics, allReviews ->
-            TodaySnapshot(allSystems, allTopics, allReviews)
+            topics.observeScheduled(),
+            reviews.observeAll(),
+            topics.observeDraftCount()
+        ) { allSystems, scheduled, allReviews, drafts ->
+            TodaySnapshot(allSystems, scheduled, allReviews, drafts > 0)
         }.distinctUntilChanged()
 
     fun observeSystems(): Flow<List<SystemEntity>> = systems.observeAll()
 
-    fun observeSystemCounts(): Flow<List<SystemCounts>> = systems.observeCounts()
-
-    fun observeSystemTopics(systemId: String): Flow<List<TopicEntity>> =
-        topics.observeSystemTopics(systemId)
-
-    fun observeChildren(parentId: String): Flow<List<TopicEntity>> =
-        topics.observeChildren(parentId)
-
-    fun observeQuick(): Flow<List<TopicEntity>> = topics.observeQuick()
-
-    fun observeArchived(): Flow<List<TopicEntity>> = topics.observeArchived()
-
-    fun search(query: String): Flow<List<TopicEntity>> = topics.search(query.trim())
+    /** Everything, Drafts and archived topics included. */
+    fun observeLibrary(): Flow<LibrarySnapshot> =
+        combine(systems.observeAll(), topics.observeAll()) { allSystems, allTopics ->
+            LibrarySnapshot(allSystems, allTopics)
+        }.distinctUntilChanged()
 
     fun observeDetail(topicId: String): Flow<TopicDetail?> =
         combine(
             systems.observeAll(),
-            topics.observeAll(),
-            reviews.observeRecent(topicId),
-            reviews.observeTotal(topicId),
-            reviews.observeRepetitions(topicId)
-        ) { allSystems, allTopics, recent, total, repetitions ->
-            allTopics.firstOrNull { it.id == topicId }?.let { topic ->
-                TopicDetail(
-                    topic = topic,
-                    systemName = allSystems.firstOrNull { it.id == topic.systemId }?.name,
-                    parentTitle = allTopics.firstOrNull { it.id == topic.parentId }?.title,
-                    linkedQuick = allTopics
-                        .filter { it.parentId == topicId && it.kind == Kind.QUICK && it.archivedAt == null }
-                        .sortedBy { it.title },
-                    recent = recent,
-                    totalReviews = total,
-                    repetitions = repetitions,
-                    schedulable = Scheduler.isSchedulable(
-                        topic.toSchedItem(),
-                        allTopics.map { it.toSchedItem() }
-                    )
-                )
+            topics.observeById(topicId),
+            reviews.observeForTopic(topicId)
+        ) { allSystems, topic, rows ->
+            topic?.let {
+                TopicDetail(it, allSystems.firstOrNull { s -> s.id == it.systemId }?.name, rows)
             }
-        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+        }.distinctUntilChanged()
 
     /** "Today" is read from the clock on each emission; resubscribe when the date changes. */
     fun observeStats(range: StatsRange): Flow<StatsData> =
         combine(
             systems.observeAll(),
-            topics.observeAll(),
+            topics.observeScheduled(),
             reviews.observeAll(),
             dailyStats.observeRange("0000-01-01", "9999-12-31")
         ) { allSystems, allTopics, allReviews, days ->
@@ -235,72 +201,70 @@ class Repository(
         }
     }
 
-    suspend fun createTopic(draft: TopicDraft): SaveResult = db.withTransaction {
-        ensureDay(today())
-        when (val checked = validate(draft, currentParentId = null)) {
-            is Checked.Bad -> SaveResult.Invalid(checked.reason)
-            is Checked.Ok -> {
-                val now = clock()
-                val schedule = Scheduler.create(LocalDate.now(now))
-                val id = newId()
-                topics.insert(
-                    TopicEntity(
-                        id = id,
-                        kind = checked.draft.kind,
-                        title = checked.draft.title,
-                        systemId = checked.draft.systemId,
-                        parentId = checked.draft.parentId,
-                        note = checked.draft.note,
-                        rung = schedule.rung,
-                        nextDue = schedule.nextDue.toString(),
-                        archivedAt = null,
-                        createdAt = now.millis()
-                    )
-                )
-                SaveResult.Saved(id)
-            }
-        }
-    }
-
-    /** Throws IllegalStateException if [id] does not exist: SaveResult has no NotFound case. */
-    suspend fun updateTopic(id: String, draft: TopicDraft): SaveResult = db.withTransaction {
-        ensureDay(today())
-        val existing = checkNotNull(topics.getById(id)) { "No topic with id $id" }
-        if (draft.kind != existing.kind) {
-            SaveResult.Invalid(InvalidReason.KIND_CHANGED)
-        } else {
-            when (val checked = validate(draft, currentParentId = existing.parentId)) {
+    /** Saves a Draft, or with [startDay0] a topic already on R1. */
+    suspend fun createTopic(draft: TopicDraft, startDay0: Boolean = false): SaveResult =
+        db.withTransaction {
+            val today = today()
+            ensureDay(today)
+            when (val checked = validate(draft)) {
                 is Checked.Bad -> SaveResult.Invalid(checked.reason)
                 is Checked.Ok -> {
-                    val clean = checked.draft
-                    topics.update(
-                        existing.copy(
-                            title = clean.title,
-                            systemId = clean.systemId,
-                            parentId = clean.parentId,
-                            note = clean.note
+                    val id = newId()
+                    topics.insert(
+                        TopicEntity(
+                            id = id,
+                            title = checked.draft.title,
+                            systemId = checked.draft.systemId,
+                            note = null,
+                            rung = Ladder.MIN_RUNG,
+                            nextDue = null,
+                            activatedOn = null,
+                            archivedAt = null,
+                            createdAt = clock().millis()
                         )
                     )
-                    if (existing.kind == Kind.TOPIC) {
-                        clean.systemId?.let { topics.moveSubtopics(id, it) }
-                    }
+                    if (startDay0) activate(id, today)
                     SaveResult.Saved(id)
                 }
             }
         }
+
+    /** Throws IllegalStateException if [id] does not exist: SaveResult has no NotFound case. */
+    suspend fun updateTopic(id: String, draft: TopicDraft, startDay0: Boolean = false): SaveResult =
+        db.withTransaction {
+            val today = today()
+            ensureDay(today)
+            val existing = checkNotNull(topics.getById(id)) { "No topic with id $id" }
+            when (val checked = validate(draft)) {
+                is Checked.Bad -> SaveResult.Invalid(checked.reason)
+                is Checked.Ok -> {
+                    topics.update(
+                        existing.copy(
+                            title = checked.draft.title,
+                            systemId = checked.draft.systemId
+                        )
+                    )
+                    if (startDay0) activate(id, today)
+                    SaveResult.Saved(id)
+                }
+            }
+        }
+
+    /** Day 0: R1, first due tomorrow. False if the topic is not an unarchived Draft. */
+    suspend fun startDay0(id: String): Boolean = db.withTransaction {
+        val today = today()
+        ensureDay(today)
+        activate(id, today)
     }
 
     suspend fun deleteTopic(id: String): DeleteResult = db.withTransaction {
         val today = today()
         ensureDay(today)
-        val refs = topics.countByParent(id)
-        when {
-            refs.active + refs.archived > 0 -> DeleteResult.Blocked(refs.active, refs.archived)
-            topics.deleteById(id) == 0 -> DeleteResult.NotFound
-            else -> {
-                reconcile(today)
-                DeleteResult.Deleted
-            }
+        if (topics.deleteById(id) == 0) {
+            DeleteResult.NotFound
+        } else {
+            reconcile(today)
+            DeleteResult.Deleted
         }
     }
 
@@ -319,15 +283,13 @@ class Repository(
         ActionResult.Success(UndoToken.Done(id, reviewId, before, after))
     }
 
-    /** [requireDue] rejects a second Lapse from a row that has already left the queue. */
-    suspend fun reset(id: String, requireDue: Boolean = false): ActionResult = db.withTransaction {
+    /** Only a due topic can lapse, which also rejects a second Lapse. */
+    suspend fun reset(id: String): ActionResult = db.withTransaction {
         val now = clock()
         val today = LocalDate.now(now)
         ensureDay(today)
         val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
-        if (topic.archivedAt != null || (requireDue && !isEligible(topic, today))) {
-            return@withTransaction ActionResult.NotEligible
-        }
+        if (!isEligible(topic, today)) return@withTransaction ActionResult.NotEligible
 
         val before = topic.schedule()
         val after = Scheduler.reset(today)
@@ -407,18 +369,27 @@ class Repository(
 
     private fun today(): LocalDate = LocalDate.now(clock())
 
+    private suspend fun activate(id: String, today: LocalDate): Boolean {
+        val first = Scheduler.create(today)
+        val changed = topics.activate(id, today.toString(), first.rung, first.nextDue.toString())
+        if (changed == 0) return false
+        reconcile(today)
+        return true
+    }
+
+    private suspend fun scheduledItems() = topics.getScheduled().mapNotNull { it.toSchedItem() }
+
     /** On a new day, closes the previous row and creates today's, before anything changes. */
     private suspend fun ensureDay(today: LocalDate) {
         if (dailyStats.get(today.toString()) != null) return
-        val items = topics.getAll().map { it.toSchedItem() }
+        val items = scheduledItems()
 
         dailyStats.latestBefore(today.toString())?.let { previous ->
             val leftOver = Scheduler.planned(items, LocalDate.parse(previous.date))
             dailyStats.upsert(previous.copy(overdueEnd = leftOver))
         }
 
-        val due = Scheduler.dueSet(items, today)
-        val pending = due.tree + due.quick
+        val pending = Scheduler.ledger(items, today)
         val done = doneCount(today)
         dailyStats.upsert(
             DailyStatEntity(
@@ -431,11 +402,11 @@ class Repository(
         )
     }
 
-    /** Recomputes today's row from the review log, so undo cannot leave counts behind. */
+    /** Recomputes today's row from the database, so undo cannot leave counts behind. */
     private suspend fun reconcile(today: LocalDate) {
         val row = dailyStats.get(today.toString()) ?: return
         val done = doneCount(today)
-        val due = Scheduler.planned(topics.getAll().map { it.toSchedItem() }, today)
+        val due = Scheduler.planned(scheduledItems(), today)
         dailyStats.upsert(
             row.copy(
                 done = done,
@@ -453,59 +424,28 @@ class Repository(
         )
     }
 
-    private suspend fun newStartedCount(date: LocalDate): Int {
-        val zone = clock().zone
-        return reviews.firstReviews().count {
-            Scheduler.localDate(Instant.ofEpochMilli(it.firstAt), zone) == date
-        }
-    }
+    /** Topics activated on [date]. */
+    private suspend fun newStartedCount(date: LocalDate): Int =
+        topics.getScheduled().count { it.activatedOn == date.toString() }
 
     private sealed interface Checked {
         data class Ok(val draft: TopicDraft) : Checked
         data class Bad(val reason: InvalidReason) : Checked
     }
 
-    /**
-     * Normalises and validates a draft. An unchanged parent is accepted even if it
-     * has since been archived, so that its children remain editable.
-     */
-    private suspend fun validate(draft: TopicDraft, currentParentId: String?): Checked {
-        val title = draft.title.trim()
+    /** The system is optional; one that is named must exist. */
+    private suspend fun validate(draft: TopicDraft): Checked {
+        val title = draft.title.replace(LINE_BREAKS, " ").trim()
         if (title.isEmpty()) return Checked.Bad(InvalidReason.BLANK_TITLE)
-
-        val parent = draft.parentId?.let { parentId ->
-            val found = topics.getById(parentId)
-            if (found == null || found.kind != Kind.TOPIC ||
-                (found.archivedAt != null && parentId != currentParentId)
-            ) {
-                return Checked.Bad(InvalidReason.BAD_PARENT)
-            }
-            found
+        if (draft.systemId != null && systems.getAll().none { it.id == draft.systemId }) {
+            return Checked.Bad(InvalidReason.UNKNOWN_SYSTEM)
         }
-
-        val systemId = when (draft.kind) {
-            Kind.TOPIC -> {
-                if (parent != null) return Checked.Bad(InvalidReason.BAD_PARENT)
-                draft.systemId ?: return Checked.Bad(InvalidReason.SYSTEM_REQUIRED)
-            }
-            Kind.SUBTOPIC -> {
-                if (parent == null) return Checked.Bad(InvalidReason.PARENT_REQUIRED)
-                parent.systemId ?: return Checked.Bad(InvalidReason.SYSTEM_REQUIRED)
-            }
-            Kind.QUICK -> draft.systemId
-        }
-        if (systemId != null && systems.getAll().none { it.id == systemId }) {
-            return Checked.Bad(InvalidReason.SYSTEM_REQUIRED)
-        }
-
-        val note = draft.note?.replace(LINE_BREAKS, " ")?.trim()?.takeIf { it.isNotEmpty() }
-        return Checked.Ok(draft.copy(title = title, systemId = systemId, note = note))
+        return Checked.Ok(draft.copy(title = title))
     }
 
-    private suspend fun isEligible(topic: TopicEntity, today: LocalDate): Boolean {
-        val item = topic.toSchedItem()
-        val all = topics.getAll().map { it.toSchedItem() }
-        return Scheduler.isSchedulable(item, all) && !item.nextDue.isAfter(today)
+    private fun isEligible(topic: TopicEntity, today: LocalDate): Boolean {
+        val item = topic.toSchedItem() ?: return false
+        return Scheduler.isSchedulable(item) && !item.nextDue.isAfter(today)
     }
 
     private suspend fun recordReview(topic: TopicEntity, action: ReviewAction, at: Long): String {
@@ -516,7 +456,7 @@ class Repository(
                 topicId = topic.id,
                 action = action,
                 fromRung = topic.rung,
-                dueDate = topic.nextDue,
+                dueDate = checkNotNull(topic.nextDue),
                 doneAt = at
             )
         )
@@ -539,17 +479,8 @@ class Repository(
         topics.updateSchedule(id, schedule.rung, schedule.nextDue.toString())
     }
 
-    private fun TopicEntity.schedule() = Schedule(rung, LocalDate.parse(nextDue))
-
-    private fun TopicEntity.toSchedItem() = SchedItem(
-        id = id,
-        kind = kind,
-        parentId = parentId,
-        rung = rung,
-        nextDue = LocalDate.parse(nextDue),
-        archived = archivedAt != null,
-        createdAt = createdAt
-    )
+    /** Only for activated topics: every caller has checked, or holds a token from one. */
+    private fun TopicEntity.schedule() = Schedule(rung, LocalDate.parse(checkNotNull(nextDue)))
 
     private fun newId(): String = UUID.randomUUID().toString()
 

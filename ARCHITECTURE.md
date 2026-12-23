@@ -1,6 +1,8 @@
 # ARCHITECTURE.md — Recall
 
 > Phase 13 (see SPEC.md) supersedes this file where they differ. These contracts describe Phases 1–12.
+>
+> Since Phase 13 PR 4 there is one kind of topic. `Kind`, `parentId`, the subtopic/quick rules, the version 1 schema and the Library drill-down routes below are history; see SPEC.md for the current schema and screens.
 
 ## 1. Kotlin contracts
 

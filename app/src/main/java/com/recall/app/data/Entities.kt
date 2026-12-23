@@ -5,8 +5,9 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import com.recall.app.scheduler.Kind
 import com.recall.app.scheduler.ReviewAction
+import com.recall.app.scheduler.SchedItem
+import java.time.LocalDate
 
 // Room cannot declare CHECK constraints; Repository enforces them.
 
@@ -17,6 +18,7 @@ data class SystemEntity(
     @ColumnInfo(name = "sort_order") val sortOrder: Int
 )
 
+/** A Draft has neither [activatedOn] nor [nextDue]; an activated topic has both. */
 @Entity(
     tableName = "topics",
     foreignKeys = [
@@ -25,28 +27,31 @@ data class SystemEntity(
             parentColumns = ["id"],
             childColumns = ["system_id"],
             onDelete = ForeignKey.RESTRICT
-        ),
-        ForeignKey(
-            entity = TopicEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["parent_id"],
-            onDelete = ForeignKey.RESTRICT
         )
     ],
-    indices = [Index("next_due"), Index("parent_id"), Index("system_id")]
+    indices = [Index("next_due"), Index("system_id")]
 )
 data class TopicEntity(
     @PrimaryKey val id: String,
-    val kind: Kind,
     val title: String,
     @ColumnInfo(name = "system_id") val systemId: String?,
-    @ColumnInfo(name = "parent_id") val parentId: String?,
+    /** Not shown in the app. Kept so backups made before drafts existed lose nothing. */
     val note: String?,
     @ColumnInfo(defaultValue = "1") val rung: Int,
-    @ColumnInfo(name = "next_due") val nextDue: String,
+    @ColumnInfo(name = "next_due") val nextDue: String?,
+    @ColumnInfo(name = "activated_on") val activatedOn: String?,
     @ColumnInfo(name = "archived_at") val archivedAt: Long?,
     @ColumnInfo(name = "created_at") val createdAt: Long
-)
+) {
+    val isDraft: Boolean get() = activatedOn == null
+
+    /** Null for a Draft: it has no schedule, so it never reaches the scheduler. */
+    fun toSchedItem(): SchedItem? {
+        if (isDraft) return null
+        val due = nextDue ?: return null
+        return SchedItem(id, rung, LocalDate.parse(due), archivedAt != null, createdAt)
+    }
+}
 
 @Entity(
     tableName = "reviews",
@@ -84,14 +89,4 @@ data class SettingEntity(
     val value: String
 )
 
-data class SystemCounts(
-    val id: String,
-    val name: String,
-    val topics: Int,
-    val subtopics: Int,
-    val quick: Int
-)
-
 data class RefCounts(val active: Int, val archived: Int)
-
-data class FirstReview(val topicId: String, val firstAt: Long)

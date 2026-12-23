@@ -41,7 +41,6 @@ import androidx.navigation.navArgument
 import com.recall.app.data.AppDatabase
 import com.recall.app.data.DataTransfer
 import com.recall.app.data.Repository
-import com.recall.app.scheduler.Kind
 import com.recall.app.ui.library.AddEditScreen
 import com.recall.app.ui.library.LibraryScreen
 import com.recall.app.ui.library.LibraryView
@@ -57,41 +56,27 @@ import com.recall.app.ui.today.TodayViewModel
 
 object Args {
     const val VIEW = "view"
-    const val ID = "id"
     const val TOPIC_ID = "topicId"
-    const val KIND = "kind"
     const val SYSTEM_ID = "systemId"
-    const val PARENT_ID = "parentId"
     const val OPEN_EXPORT = "openExport"
 }
 
 object Routes {
     const val TODAY = "today"
     const val STATS = "stats"
-    const val LIBRARY = "library?view={view}&id={id}"
+    const val LIBRARY = "library?view={view}"
     const val DETAIL = "detail/{topicId}"
-    const val ADD_EDIT =
-        "addedit?topicId={topicId}&kind={kind}&systemId={systemId}&parentId={parentId}"
+    const val ADD_EDIT = "addedit?topicId={topicId}&systemId={systemId}"
     const val SETTINGS = "settings?openExport={openExport}"
 
-    fun library(view: LibraryView = LibraryView.ROOT, id: String? = null): String {
-        val base = "library?${Args.VIEW}=${view.name}"
-        return if (id == null) base else "$base&${Args.ID}=${Uri.encode(id)}"
-    }
+    fun library(view: LibraryView = LibraryView.ROOT): String = "library?${Args.VIEW}=${view.name}"
 
     fun detail(topicId: String): String = "detail/${Uri.encode(topicId)}"
 
-    fun addEdit(
-        topicId: String? = null,
-        kind: Kind? = null,
-        systemId: String? = null,
-        parentId: String? = null
-    ): String {
+    fun addEdit(topicId: String? = null, systemId: String? = null): String {
         val query = listOfNotNull(
             topicId?.let { "${Args.TOPIC_ID}=${Uri.encode(it)}" },
-            kind?.let { "${Args.KIND}=${it.name}" },
-            systemId?.let { "${Args.SYSTEM_ID}=${Uri.encode(it)}" },
-            parentId?.let { "${Args.PARENT_ID}=${Uri.encode(it)}" }
+            systemId?.let { "${Args.SYSTEM_ID}=${Uri.encode(it)}" }
         )
         return if (query.isEmpty()) "addedit" else "addedit?" + query.joinToString("&")
     }
@@ -206,21 +191,18 @@ fun RecallNavHost(
                     navArgument(Args.VIEW) {
                         type = NavType.StringType
                         defaultValue = LibraryView.ROOT.name
-                    },
-                    optionalString(Args.ID)
+                    }
                 )
             ) {
                 val libraryViewModel: LibraryViewModel =
                     viewModel(factory = LibraryViewModel.factory(repository))
                 LibraryScreen(
                     viewModel = libraryViewModel,
-                    onOpenView = { view, id -> navController.navigate(Routes.library(view, id)) },
+                    onOpenArchived = {
+                        navController.navigate(Routes.library(LibraryView.ARCHIVED))
+                    },
                     onOpenDetail = { navController.navigate(Routes.detail(it)) },
-                    onAdd = { kind, systemId, parentId ->
-                        navController.navigate(
-                            Routes.addEdit(kind = kind, systemId = systemId, parentId = parentId)
-                        )
-                    }
+                    onAdd = { navController.navigate(Routes.addEdit(systemId = it)) }
                 )
             }
 
@@ -232,12 +214,7 @@ fun RecallNavHost(
                     viewModel(factory = TopicDetailViewModel.factory(repository))
                 TopicDetailScreen(
                     viewModel = detailViewModel,
-                    onOpenTopic = { navController.navigate(Routes.detail(it)) },
-                    onAddSubtopic = {
-                        navController.navigate(
-                            Routes.addEdit(kind = Kind.SUBTOPIC, parentId = it)
-                        )
-                    },
+                    onEdit = { navController.navigate(Routes.addEdit(topicId = it)) },
                     onGone = { navController.popBackStack() }
                 )
             }
@@ -246,9 +223,7 @@ fun RecallNavHost(
                 route = Routes.ADD_EDIT,
                 arguments = listOf(
                     optionalString(Args.TOPIC_ID),
-                    optionalString(Args.KIND),
-                    optionalString(Args.SYSTEM_ID),
-                    optionalString(Args.PARENT_ID)
+                    optionalString(Args.SYSTEM_ID)
                 )
             ) {
                 val addEditViewModel: LibraryViewModel =

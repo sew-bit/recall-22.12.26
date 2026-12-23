@@ -1,20 +1,22 @@
 package com.recall.app.ui.library
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,32 +34,38 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.recall.app.scheduler.ReviewAction
 import com.recall.app.scheduler.Snooze
-import com.recall.app.ui.components.DeleteBlockedDialog
 import com.recall.app.ui.components.DeleteConfirmDialog
 import com.recall.app.ui.components.UndoSnackbar
+import com.recall.app.ui.components.shortDate
+import com.recall.app.ui.theme.RecallColors
 import com.recall.app.ui.theme.sheetBorder
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-
-private val historyDate: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
 
 @Composable
 fun TopicDetailScreen(
     viewModel: TopicDetailViewModel,
-    onOpenTopic: (topicId: String) -> Unit,
-    onAddSubtopic: (parentId: String) -> Unit,
+    onEdit: (topicId: String) -> Unit,
     onGone: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val pendingUndo by viewModel.pendingUndo.collectAsState()
+    val busy by viewModel.busy.collectAsState()
+
+    val accessibility = LocalAccessibilityManager.current
+    val undoWindow = accessibility?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = 5000L,
+        containsText = true,
+        containsControls = true
+    ) ?: 5000L
+    SideEffect { viewModel.undoWindowMs = undoWindow }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -71,15 +80,19 @@ fun TopicDetailScreen(
         if (state is DetailUiState.Gone) onGone()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        val current = state
-        if (current is DetailUiState.Content) {
-            DetailContent(current, viewModel, onOpenTopic, onAddSubtopic)
+    // As on Today, the snackbar sits below the content so it never covers it.
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val current = state
+            if (current is DetailUiState.Content) {
+                DetailContent(current, busy, viewModel, onEdit)
+            }
         }
         UndoSnackbar(
             token = pendingUndo?.token,
+            title = pendingUndo?.title,
             onUndo = viewModel::undo,
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
@@ -87,9 +100,9 @@ fun TopicDetailScreen(
 @Composable
 private fun DetailContent(
     content: DetailUiState.Content,
+    busy: Boolean,
     viewModel: TopicDetailViewModel,
-    onOpenTopic: (String) -> Unit,
-    onAddSubtopic: (String) -> Unit
+    onEdit: (String) -> Unit
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
 
@@ -103,89 +116,101 @@ private fun DetailContent(
             onDismiss = { confirmDelete = false }
         )
     }
-    content.deleteBlocked?.let { blocked ->
-        DeleteBlockedDialog(blocked, onDismiss = viewModel::clearDeleteBlocked)
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = content.title,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineSmall
-            )
-            if (!content.archived) {
-                Checkbox(
-                    checked = false,
-                    onCheckedChange = { viewModel.markDone() },
-                    enabled = content.canReview,
-                    modifier = Modifier.semantics { contentDescription = "Done" }
+        item(key = "title") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = content.title,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall
                 )
                 OverflowMenu(
-                    canReview = content.canReview,
+                    content = content,
+                    busy = busy,
                     viewModel = viewModel,
+                    onEdit = { onEdit(content.id) },
                     onDelete = { confirmDelete = true }
                 )
             }
         }
 
-        if (content.path.isNotEmpty()) {
-            Text(
-                text = content.path.joinToString(" › "),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        item(key = "facts") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = content.systemName ?: LibraryIndex.UNTAGGED,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (content.draft) {
+                    Text("Draft · not scheduled")
+                } else {
+                    Text("R${content.rung} · Lapses ${content.lapses}")
+                    content.nextDue?.let { due ->
+                        Text("Next due ${shortDate(due)}")
+                    }
+                    if (!content.archived && content.daysOverdue > 0) {
+                        Text("Overdue ${content.daysOverdue}d", color = RecallColors.Overdue)
+                    } else if (!content.archived && content.daysOverdue == 0L) {
+                        Text("Due today")
+                    }
+                }
+                if (content.archived) Text("Archived")
+            }
         }
-
-        val status = when {
-            content.archived -> "Archived"
-            content.nextInDays <= 0 -> "due now"
-            else -> "next in ${content.nextInDays}d"
-        }
-        Text("Stage ${content.stage}/5 · $status")
-        Text("Repetitions: ${content.repetitions}")
-        content.note?.let { Text(it) }
 
         if (content.archived) {
-            OutlinedButton(onClick = viewModel::unarchive) { Text("Unarchive") }
-        }
-        if (content.canAddSubtopic) {
-            OutlinedButton(onClick = { onAddSubtopic(content.id) }) { Text("+ Add subtopic") }
+            item(key = "unarchive") {
+                OutlinedButton(onClick = viewModel::unarchive) { Text("Unarchive") }
+            }
+        } else if (content.draft) {
+            item(key = "start") {
+                Button(
+                    onClick = viewModel::startDay0,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("Start Day 0") }
+            }
+        } else if (content.canReview) {
+            item(key = "review") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.lapse(content.title) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Lapse") }
+                    OutlinedButton(
+                        onClick = { viewModel.pass(content.title) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Pass") }
+                }
+            }
         }
 
-        if (content.linkedQuick.isNotEmpty()) {
-            Text("Linked quick items", style = MaterialTheme.typography.titleMedium)
-            content.linkedQuick.forEach { quick ->
+        item(key = "history-title") {
+            Column {
+                HorizontalDivider()
                 Text(
-                    text = quick.title,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenTopic(quick.id) }
-                        .padding(vertical = 12.dp)
+                    text = "History (${content.history.size})",
+                    modifier = Modifier.padding(top = 12.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium
                 )
             }
         }
-
-        Text("History (${content.historyTotal} total)", style = MaterialTheme.typography.titleMedium)
-        content.history.forEach { row ->
+        items(content.history) { row ->
             val action = when (row.action) {
-                ReviewAction.DONE -> "Done"
-                ReviewAction.RESET -> "Reset"
+                ReviewAction.DONE -> "Pass"
+                ReviewAction.RESET -> "Lapse"
             }
             Text(
-                listOfNotNull(
-                    historyDate.format(row.date),
-                    row.stage?.let { "Stage $it" },
-                    action
-                ).joinToString(" · ")
+                listOfNotNull(shortDate(row.date), row.rung?.let { "R$it" }, action)
+                    .joinToString(" · ")
             )
         }
     }
@@ -193,15 +218,27 @@ private fun DetailContent(
 
 @Composable
 private fun OverflowMenu(
-    canReview: Boolean,
+    content: DetailUiState.Content,
+    busy: Boolean,
     viewModel: TopicDetailViewModel,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
 
-    fun choose(action: () -> Unit) {
-        open = false
-        action()
+    val entries = buildList<Triple<String, Boolean, () -> Unit>> {
+        add(Triple("Edit", true, onEdit))
+        if (!content.draft && !content.archived) {
+            val due = content.canReview && !busy
+            add(Triple("Snooze 1d", due) { viewModel.snooze(content.title, Snooze.ONE_DAY) })
+            add(Triple("Snooze 3d", due) { viewModel.snooze(content.title, Snooze.THREE_DAYS) })
+        }
+        if (content.archived) {
+            add(Triple("Unarchive", true) { viewModel.unarchive() })
+        } else {
+            add(Triple("Archive", !busy) { viewModel.archive(content.title) })
+        }
+        add(Triple("Delete", true, onDelete))
     }
 
     Box {
@@ -213,28 +250,16 @@ private fun OverflowMenu(
             onDismissRequest = { open = false },
             modifier = Modifier.sheetBorder(MaterialTheme.shapes.extraSmall)
         ) {
-            DropdownMenuItem(
-                text = { Text("Snooze 1d") },
-                enabled = canReview,
-                onClick = { choose { viewModel.snooze(Snooze.ONE_DAY) } }
-            )
-            DropdownMenuItem(
-                text = { Text("Snooze 3d") },
-                enabled = canReview,
-                onClick = { choose { viewModel.snooze(Snooze.THREE_DAYS) } }
-            )
-            DropdownMenuItem(
-                text = { Text("Reset to Stage 1") },
-                onClick = { choose { viewModel.resetToStage1() } }
-            )
-            DropdownMenuItem(
-                text = { Text("Archive") },
-                onClick = { choose { viewModel.archive() } }
-            )
-            DropdownMenuItem(
-                text = { Text("Delete") },
-                onClick = { choose(onDelete) }
-            )
+            entries.forEach { (label, enabled, action) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    enabled = enabled,
+                    onClick = {
+                        open = false
+                        action()
+                    }
+                )
+            }
         }
     }
 }
