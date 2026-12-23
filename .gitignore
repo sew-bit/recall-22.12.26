@@ -1,0 +1,12 @@
+# Build output
+build/
+.gradle/
+local.properties
+.idea/
+*.iml
+
+# Signing keys are never committed
+*.p12
+*.jks
+*.keystore
+*.b64
