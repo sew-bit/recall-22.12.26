@@ -2,11 +2,21 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.RECALL_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -23,12 +33,36 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - run: gradle test
+      - run: gradle testDebugUnitTest
+
+      - name: Restore signing key
+        if: env.HAS_KEY == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RECALL_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RECALL_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::RECALL_KEYSTORE_BASE64 is set but RECALL_KEYSTORE_PASSWORD is not."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/recall.p12"
+          echo "RECALL_KEYSTORE_FILE=$RUNNER_TEMP/recall.p12" >> "$GITHUB_ENV"
+
+      - name: Warn about a throwaway key
+        if: env.HAS_KEY != 'true'
+        run: echo "::warning::No signing secret. This APK uses a throwaway key and cannot update an installed copy."
 
       - run: gradle assembleDebug
+        env:
+          RECALL_KEYSTORE_PASSWORD: ${{ secrets.RECALL_KEYSTORE_PASSWORD }}
+
+      - name: Show signing certificate
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs \
+            app/build/outputs/apk/debug/recall-debug.apk | grep "SHA-256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: recall-debug.apk
+          name: ${{ env.HAS_KEY == 'true' && 'recall-debug.apk' || 'recall-debug-UNSTABLE-KEY.apk' }}
           path: app/build/outputs/apk/debug/recall-debug.apk
           if-no-files-found: error
