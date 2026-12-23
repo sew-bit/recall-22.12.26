@@ -10,12 +10,15 @@ import com.recall.app.data.Repository
 import com.recall.app.data.TodaySnapshot
 import com.recall.app.data.TopicEntity
 import com.recall.app.data.UndoToken
-import com.recall.app.scheduler.Kind
+import com.recall.app.scheduler.ReviewAction
 import com.recall.app.scheduler.SchedItem
 import com.recall.app.scheduler.Scheduler
 import com.recall.app.scheduler.Snooze
+import java.time.Instant
 import java.time.LocalDate
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,65 +26,58 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class Section { TREE, QUICK }
-
 data class TodayRow(
     val id: String,
     val title: String,
-    val kind: Kind,
-    val isOverdue: Boolean,
-    val isDone: Boolean
+    val systemName: String?,
+    val rung: Int,
+    val dueDate: LocalDate,
+    val daysOverdue: Long,
+    val lastReviewed: LocalDate?,
+    val lapses: Int
 )
-
-sealed interface TodayNode {
-    data class ParentLabel(val id: String, val title: String) : TodayNode
-    data class Item(val row: TodayRow, val depth: Int) : TodayNode
-}
-
-data class SystemGroup(val systemId: String, val name: String, val nodes: List<TodayNode>)
 
 data class TodayUiState(
     val loading: Boolean = true,
-    val dueToday: Int = 0,
     val overdue: Int = 0,
-    val done: Int = 0,
-    val tree: List<SystemGroup> = emptyList(),
-    val quick: List<TodayRow> = emptyList(),
-    val treeTotal: Int = 0,
-    val quickTotal: Int = 0,
-    val treeExpanded: Boolean = false,
-    val quickExpanded: Boolean = false
+    val dueNow: Int = 0,
+    val remaining: Int = 0,
+    val rows: List<TodayRow> = emptyList(),
+    val expanded: Boolean = false,
+    val hasTopics: Boolean = false,
+    val nextDue: LocalDate? = null
 )
 
-data class PendingUndo(val token: UndoToken)
+data class PendingUndo(val token: UndoToken, val title: String)
 
-private const val UNDO_WINDOW_MS = 5000L
-
-@OptIn(ExperimentalCoroutinesApi::class)
 class TodayViewModel(private val repository: Repository) : ViewModel() {
 
     private val date = MutableStateFlow(LocalDate.now())
-    private val treeExpanded = MutableStateFlow(false)
-    private val quickExpanded = MutableStateFlow(false)
+    private val expanded = MutableStateFlow(false)
 
-    val uiState: StateFlow<TodayUiState> = combine(
-        date.flatMapLatest { day -> repository.observeToday(day).map { day to it } },
-        treeExpanded,
-        quickExpanded
-    ) { (day, snapshot), treeOpen, quickOpen ->
-        assemble(day, snapshot, treeOpen, quickOpen)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
+    /** All due calculations run on Dispatchers.Default (see flowOn). */
+    val uiState: StateFlow<TodayUiState> =
+        combine(date, repository.observeToday(), expanded) { day, snapshot, open ->
+            assemble(day, snapshot, open)
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _pendingUndo = MutableStateFlow<PendingUndo?>(null)
     val pendingUndo: StateFlow<PendingUndo?> = _pendingUndo.asStateFlow()
 
     private var undoTimer: Job? = null
+
+    /** Set by the screen from the accessibility timeout setting. */
+    var undoWindowMs: Long = 5000L
 
     fun refreshDay() {
         viewModelScope.launch {
@@ -91,13 +87,13 @@ class TodayViewModel(private val repository: Repository) : ViewModel() {
         }
     }
 
-    fun markDone(id: String) = perform { repository.markDone(id) }
+    fun pass(row: TodayRow) = perform(row) { repository.markDone(row.id) }
 
-    fun snooze(id: String, by: Snooze) = perform { repository.snooze(id, by) }
+    fun lapse(row: TodayRow) = perform(row) { repository.reset(row.id, requireDue = true) }
 
-    fun resetToStage1(id: String) = perform { repository.reset(id) }
+    fun snooze(row: TodayRow, by: Snooze) = perform(row) { repository.snooze(row.id, by) }
 
-    fun archive(id: String) = perform { repository.archive(id) }
+    fun archive(row: TodayRow) = perform(row) { repository.archive(row.id) }
 
     fun undo() {
         val token = _pendingUndo.value?.token ?: return
@@ -106,88 +102,65 @@ class TodayViewModel(private val repository: Repository) : ViewModel() {
         viewModelScope.launch { repository.undo(token) }
     }
 
-    fun toggleExpanded(section: Section) {
-        when (section) {
-            Section.TREE -> treeExpanded.update { !it }
-            Section.QUICK -> quickExpanded.update { !it }
-        }
-    }
+    fun toggleExpanded() = expanded.update { !it }
 
-    private fun perform(action: suspend () -> ActionResult) {
+    /** One action at a time. A late second tap is also rejected by the repository (not due). */
+    private fun perform(row: TodayRow, action: suspend () -> ActionResult) {
+        if (!_busy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            val result = action()
-            if (result is ActionResult.Success) {
-                undoTimer?.cancel()
-                _pendingUndo.value = PendingUndo(result.undo)
-                undoTimer = viewModelScope.launch {
-                    delay(UNDO_WINDOW_MS)
-                    _pendingUndo.value = null
+            try {
+                val result = action()
+                if (result is ActionResult.Success) {
+                    undoTimer?.cancel()
+                    _pendingUndo.value = PendingUndo(result.undo, row.title)
+                    undoTimer = viewModelScope.launch {
+                        delay(undoWindowMs)
+                        _pendingUndo.value = null
+                    }
                 }
+            } finally {
+                _busy.value = false
             }
         }
     }
 
-    private fun assemble(
-        today: LocalDate,
-        snapshot: TodaySnapshot,
-        treeOpen: Boolean,
-        quickOpen: Boolean
-    ): TodayUiState {
+    private fun assemble(today: LocalDate, snapshot: TodaySnapshot, open: Boolean): TodayUiState {
         val byId = snapshot.topics.associateBy { it.id }
-        val due = Scheduler.dueSet(snapshot.topics.map { it.toSchedItem() }, today)
-        val pending = due.tree + due.quick
-        val pendingIds = pending.mapTo(HashSet()) { it.id }
+        val systemNames = snapshot.systems.associate { it.id to it.name }
+        val items = snapshot.topics.map { it.toSchedItem() }
+        val pending = Scheduler.ledger(items, today)
+        val history = snapshot.reviews.groupBy { it.topicId }
+        val zone = ZoneId.systemDefault()
 
-        fun pendingRow(item: SchedItem): TodayRow {
+        val rows = Scheduler.cap(pending, open).visible.map { item ->
             val topic = byId.getValue(item.id)
-            return TodayRow(topic.id, topic.title, topic.kind, item.nextDue < today, false)
-        }
-
-        val doneRows = snapshot.doneTodayIds
-            .distinct()
-            .filterNot { it in pendingIds }
-            .mapNotNull { byId[it] }
-            .filter { it.archivedAt == null }
-            .map { TodayRow(it.id, it.title, it.kind, isOverdue = false, isDone = true) }
-
-        val allTree = due.tree.map(::pendingRow) + doneRows.filter { it.kind != Kind.QUICK }
-        val allQuick = due.quick.map(::pendingRow) + doneRows.filter { it.kind == Kind.QUICK }
-
-        val rowsBySystem = Scheduler.cap(allTree, treeOpen).visible
-            .groupBy { byId.getValue(it.id).systemId }
-
-        val groups = snapshot.systems.sortedBy { it.sortOrder }.mapNotNull { system ->
-            val rows = rowsBySystem[system.id] ?: return@mapNotNull null
-            val (done, open) = rows.partition { it.isDone }
-            SystemGroup(system.id, system.name, toNodes(open, byId) + toNodes(done, byId))
+            val reviews = history[item.id].orEmpty()
+            TodayRow(
+                id = topic.id,
+                title = topic.title,
+                systemName = topic.systemId?.let(systemNames::get),
+                rung = topic.rung,
+                dueDate = item.nextDue,
+                daysOverdue = ChronoUnit.DAYS.between(item.nextDue, today),
+                lastReviewed = reviews.maxOfOrNull { it.doneAt }
+                    ?.let { Scheduler.localDate(Instant.ofEpochMilli(it), zone) },
+                lapses = reviews.count { it.action == ReviewAction.RESET }
+            )
         }
 
         return TodayUiState(
             loading = false,
-            dueToday = pending.count { it.nextDue == today },
             overdue = pending.count { it.nextDue < today },
-            done = doneRows.size,
-            tree = groups,
-            quick = Scheduler.cap(allQuick, quickOpen).visible,
-            treeTotal = allTree.size,
-            quickTotal = allQuick.size,
-            treeExpanded = treeOpen,
-            quickExpanded = quickOpen
+            dueNow = pending.count { it.nextDue == today },
+            remaining = pending.size,
+            rows = rows,
+            expanded = open,
+            hasTopics = snapshot.topics.any { it.archivedAt == null },
+            nextDue = items
+                .filter { it.nextDue > today && Scheduler.isSchedulable(it, items) }
+                .minOfOrNull { it.nextDue }
         )
     }
-
-    /** Keeps sibling subtopics together under one parent label, in first-due order. */
-    private fun toNodes(rows: List<TodayRow>, byId: Map<String, TopicEntity>): List<TodayNode> =
-        rows.groupBy { row ->
-            if (row.kind == Kind.SUBTOPIC) byId.getValue(row.id).parentId ?: row.id else row.id
-        }.flatMap { (key, members) ->
-            if (members.first().kind != Kind.SUBTOPIC) {
-                members.map { TodayNode.Item(it, depth = 0) }
-            } else {
-                val label = byId[key]?.let { TodayNode.ParentLabel(it.id, it.title) }
-                listOfNotNull(label) + members.map { TodayNode.Item(it, depth = 1) }
-            }
-        }
 
     private fun TopicEntity.toSchedItem() = SchedItem(
         id = id,

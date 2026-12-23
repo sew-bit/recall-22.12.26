@@ -11,9 +11,11 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 
 data class TopicDraft(
     val title: String,
@@ -76,7 +78,7 @@ enum class UndoResult { RESTORED, STALE }
 data class TodaySnapshot(
     val systems: List<SystemEntity>,
     val topics: List<TopicEntity>,
-    val doneTodayIds: List<String>
+    val reviews: List<ReviewEntity>
 )
 
 data class TopicDetail(
@@ -141,18 +143,14 @@ class Repository(
 
     // Reads
 
-    fun observeToday(date: LocalDate): Flow<TodaySnapshot> {
-        val zone = clock().zone
-        val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
-        val until = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        return combine(
+    fun observeToday(): Flow<TodaySnapshot> =
+        combine(
             systems.observeAll(),
             topics.observeAll(),
-            reviews.observeDoneTopicIds(from, until)
-        ) { allSystems, allTopics, doneIds ->
-            TodaySnapshot(allSystems, allTopics, doneIds.distinct())
+            reviews.observeAll()
+        ) { allSystems, allTopics, allReviews ->
+            TodaySnapshot(allSystems, allTopics, allReviews)
         }.distinctUntilChanged()
-    }
 
     fun observeSystems(): Flow<List<SystemEntity>> = systems.observeAll()
 
@@ -195,7 +193,7 @@ class Repository(
                     )
                 )
             }
-        }.distinctUntilChanged()
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     /** "Today" is read from the clock on each emission; resubscribe when the date changes. */
     fun observeStats(range: StatsRange): Flow<StatsData> =
@@ -209,7 +207,7 @@ class Repository(
             StatsCalculator.compute(
                 range, LocalDate.now(now), now.zone, allSystems, allTopics, allReviews, days
             )
-        }.distinctUntilChanged()
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun getTopic(id: String): TopicEntity? = topics.getById(id)
 
@@ -321,12 +319,15 @@ class Repository(
         ActionResult.Success(UndoToken.Done(id, reviewId, before, after))
     }
 
-    suspend fun reset(id: String): ActionResult = db.withTransaction {
+    /** [requireDue] rejects a second Lapse from a row that has already left the queue. */
+    suspend fun reset(id: String, requireDue: Boolean = false): ActionResult = db.withTransaction {
         val now = clock()
         val today = LocalDate.now(now)
         ensureDay(today)
         val topic = topics.getById(id) ?: return@withTransaction ActionResult.NotFound
-        if (topic.archivedAt != null) return@withTransaction ActionResult.NotEligible
+        if (topic.archivedAt != null || (requireDue && !isEligible(topic, today))) {
+            return@withTransaction ActionResult.NotEligible
+        }
 
         val before = topic.schedule()
         val after = Scheduler.reset(today)

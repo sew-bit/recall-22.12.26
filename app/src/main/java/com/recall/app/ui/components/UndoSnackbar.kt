@@ -19,19 +19,34 @@ import androidx.compose.ui.unit.dp
 import com.recall.app.data.UndoToken
 import com.recall.app.ui.theme.sheetBorder
 
-/** Visible while token is non-null. The ViewModel owns the 5 s timeout. */
+/** Visible while token is non-null. The ViewModel owns the timeout. */
 @Composable
-fun UndoSnackbar(token: UndoToken?, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+fun UndoSnackbar(
+    token: UndoToken?,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+    title: String? = null
+) {
     val hostState = remember { SnackbarHostState() }
     val currentOnUndo by rememberUpdatedState(onUndo)
 
     LaunchedEffect(token) {
         if (token == null) return@LaunchedEffect
-        val message = when (token) {
-            is UndoToken.Done -> "Marked done"
-            is UndoToken.Reset -> "Reset to Stage 1"
-            is UndoToken.Snoozed -> "Snoozed"
-            is UndoToken.Archived -> "Archived"
+        val message = if (title == null) {
+            when (token) {
+                is UndoToken.Done -> "Marked done"
+                is UndoToken.Reset -> "Reset to Stage 1"
+                is UndoToken.Snoozed -> "Snoozed"
+                is UndoToken.Archived -> "Archived"
+            }
+        } else {
+            val verb = when (token) {
+                is UndoToken.Done -> "Passed"
+                is UndoToken.Reset -> "Lapsed"
+                is UndoToken.Snoozed -> "Snoozed"
+                is UndoToken.Archived -> "Archived"
+            }
+            "$verb: $title"
         }
         val result = hostState.showSnackbar(
             message = message,

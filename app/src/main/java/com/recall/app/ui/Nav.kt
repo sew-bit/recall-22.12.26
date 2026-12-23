@@ -196,7 +196,6 @@ fun RecallNavHost(
                     viewModel(factory = TodayViewModel.factory(repository))
                 TodayScreen(
                     viewModel = todayViewModel,
-                    onOpenTopic = { navController.navigate(Routes.detail(it)) },
                     onAddTopic = { navController.navigate(Routes.addEdit()) }
                 )
             }

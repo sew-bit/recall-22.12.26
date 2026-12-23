@@ -21,6 +21,8 @@ data class Capped<T>(val visible: List<T>, val hidden: List<T>)
 object Scheduler {
     const val DAILY_CAP = 5
 
+    private val OLDEST_DUE_FIRST = compareBy<SchedItem> { it.nextDue }.thenBy { it.createdAt }
+
     fun create(today: LocalDate): Schedule = atRung(Ladder.MIN_RUNG, today)
 
     fun done(current: Schedule, today: LocalDate): Schedule =
@@ -42,12 +44,18 @@ object Scheduler {
     fun dueSet(all: List<SchedItem>, today: LocalDate): DueSet {
         val (quick, tree) = all
             .filter { !it.nextDue.isAfter(today) && isSchedulable(it, all) }
-            .sortedWith(compareBy<SchedItem> { it.nextDue }.thenBy { it.createdAt })
+            .sortedWith(OLDEST_DUE_FIRST)
             .partition { it.kind == Kind.QUICK }
         return DueSet(tree = tree, quick = quick)
     }
 
-    /** ASSUMPTION: a display cap of 5 rows per section, not a daily completion quota. */
+    /** Every pending item in one flat list, oldest due first. Uncapped. */
+    fun ledger(all: List<SchedItem>, today: LocalDate): List<SchedItem> {
+        val due = dueSet(all, today)
+        return (due.tree + due.quick).sortedWith(OLDEST_DUE_FIRST)
+    }
+
+    /** ASSUMPTION: a display cap of 5 rows, not a daily completion quota. */
     fun <T> cap(rows: List<T>, expanded: Boolean): Capped<T> =
         if (expanded) Capped(rows, emptyList())
         else Capped(rows.take(DAILY_CAP), rows.drop(DAILY_CAP))

@@ -134,12 +134,6 @@ interface ReviewDao {
     @Query("SELECT COUNT(*) FROM reviews WHERE topic_id = :topicId AND action = 'DONE'")
     fun observeRepetitions(topicId: String): Flow<Int>
 
-    @Query(
-        """SELECT topic_id FROM reviews WHERE action = 'DONE'
-        AND done_at >= :from AND done_at < :until ORDER BY done_at"""
-    )
-    fun observeDoneTopicIds(from: Long, until: Long): Flow<List<String>>
-
     @Query("SELECT COUNT(*) FROM reviews WHERE action = 'DONE' AND done_at >= :from AND done_at < :until")
     suspend fun countDone(from: Long, until: Long): Int
 
