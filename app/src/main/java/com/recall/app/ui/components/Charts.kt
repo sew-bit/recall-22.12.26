@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.recall.app.ui.theme.RecallColors
 
 data class Bar(val label: String, val value: Int)
 
@@ -52,7 +53,7 @@ fun BarChart(bars: List<Bar>, modifier: Modifier = Modifier) {
 /** A thin horizontal track filled to [fraction]. */
 @Composable
 fun ProgressBar(fraction: Float, modifier: Modifier = Modifier) {
-    val fill = MaterialTheme.colorScheme.primary
+    val fill = RecallColors.Progress
     val track = MaterialTheme.colorScheme.surfaceVariant
     Canvas(modifier.fillMaxWidth().height(8.dp)) {
         drawRect(track)

@@ -1,6 +1,7 @@
 package com.recall.app.ui
 
 import android.net.Uri
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -10,6 +11,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -137,40 +139,46 @@ fun RecallNavHost(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = {
-                    if (!onTab) {
-                        IconButton(onClick = { navController.popBackStack() }) {
-                            Icon(Icons.Outlined.ArrowBack, contentDescription = "Back")
+            Column {
+                TopAppBar(
+                    title = { Text(title) },
+                    navigationIcon = {
+                        if (!onTab) {
+                            IconButton(onClick = { navController.popBackStack() }) {
+                                Icon(Icons.Outlined.ArrowBack, contentDescription = "Back")
+                            }
                         }
-                    }
-                },
-                actions = {
-                    if (onTab) {
-                        IconButton(onClick = { navController.navigate(Routes.settings()) }) {
-                            Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                    },
+                    actions = {
+                        if (onTab) {
+                            IconButton(onClick = { navController.navigate(Routes.settings()) }) {
+                                Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                            }
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
                 )
-            )
+                HorizontalDivider()
+            }
         },
         bottomBar = {
             if (onTab) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    tonalElevation = 0.dp
-                ) {
-                    tabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = { navController.navigateToTab(tab.target) },
-                            icon = { Icon(tab.icon, contentDescription = null) },
-                            label = { Text(tab.label) }
-                        )
+                Column {
+                    HorizontalDivider()
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        tonalElevation = 0.dp
+                    ) {
+                        tabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = { navController.navigateToTab(tab.target) },
+                                icon = { Icon(tab.icon, contentDescription = null) },
+                                label = { Text(tab.label) }
+                            )
+                        }
                     }
                 }
             }
@@ -273,7 +281,7 @@ fun RecallNavHost(
                 val context = LocalContext.current.applicationContext
                 val data = remember { DataTransfer(AppDatabase.getInstance(context)) }
                 val settingsViewModel: SettingsViewModel =
-                    viewModel(factory = SettingsViewModel.factory(repository, data))
+                    viewModel(factory = SettingsViewModel.factory(data))
                 SettingsScreen(
                     viewModel = settingsViewModel,
                     openExport = openExport,

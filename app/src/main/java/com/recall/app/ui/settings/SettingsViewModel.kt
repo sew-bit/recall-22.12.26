@@ -11,17 +11,12 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.recall.app.data.DataTransfer
-import com.recall.app.data.Repository
-import com.recall.app.data.ThemeMode
 import com.recall.app.export.ExportImport
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -29,31 +24,21 @@ import kotlinx.coroutines.withContext
 enum class SettingsMessage { EXPORTED, IMPORTED, MALFORMED_FILE, EXPORT_FAILED, CLEARED }
 
 data class SettingsUiState(
-    val theme: ThemeMode = ThemeMode.DARK,
     val notificationsGranted: Boolean = false,
     val busy: Boolean = false,
     val message: SettingsMessage? = null
 )
 
-class SettingsViewModel(
-    private val repository: Repository,
-    private val data: DataTransfer
-) : ViewModel() {
+class SettingsViewModel(private val data: DataTransfer) : ViewModel() {
 
     private val local = MutableStateFlow(SettingsUiState())
 
-    val uiState: StateFlow<SettingsUiState> =
-        combine(local, repository.observeTheme()) { state, theme -> state.copy(theme = theme) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+    val uiState: StateFlow<SettingsUiState> = local.asStateFlow()
 
     private val shareState = MutableStateFlow<Intent?>(null)
 
     /** A share sheet waiting to be opened by the screen. */
     val share: StateFlow<Intent?> = shareState.asStateFlow()
-
-    fun setTheme(mode: ThemeMode) {
-        viewModelScope.launch { repository.setTheme(mode) }
-    }
 
     fun refreshPermission(granted: Boolean) {
         local.update { it.copy(notificationsGranted = granted) }
@@ -123,7 +108,7 @@ class SettingsViewModel(
     companion object {
         const val CONFIRM_WORD = "DELETE"
 
-        fun factory(repository: Repository, data: DataTransfer): ViewModelProvider.Factory =
-            viewModelFactory { initializer { SettingsViewModel(repository, data) } }
+        fun factory(data: DataTransfer): ViewModelProvider.Factory =
+            viewModelFactory { initializer { SettingsViewModel(data) } }
     }
 }

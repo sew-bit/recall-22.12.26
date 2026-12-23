@@ -35,6 +35,7 @@ import com.recall.app.data.InvalidReason
 import com.recall.app.scheduler.Kind
 import com.recall.app.ui.components.DeleteBlockedDialog
 import com.recall.app.ui.components.DeleteConfirmDialog
+import com.recall.app.ui.theme.sheetBorder
 import kotlinx.coroutines.Dispatchers
 
 @Composable
@@ -178,7 +179,11 @@ private fun Picker(
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
             Text("$label: ${selected ?: "None"}")
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.sheetBorder(MaterialTheme.shapes.extraSmall)
+        ) {
             options.forEach { (id, text) ->
                 DropdownMenuItem(
                     text = { Text(text) },

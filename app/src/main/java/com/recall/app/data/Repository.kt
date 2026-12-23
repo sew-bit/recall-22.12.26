@@ -14,7 +14,6 @@ import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 data class TopicDraft(
     val title: String,
@@ -73,8 +72,6 @@ sealed interface ActionResult {
 }
 
 enum class UndoResult { RESTORED, STALE }
-
-enum class ThemeMode { LIGHT, DARK, AMOLED }
 
 data class TodaySnapshot(
     val systems: List<SystemEntity>,
@@ -141,7 +138,6 @@ class Repository(
     private val topics = db.topicDao()
     private val reviews = db.reviewDao()
     private val dailyStats = db.dailyStatDao()
-    private val settings = db.settingDao()
 
     // Reads
 
@@ -215,18 +211,9 @@ class Repository(
             )
         }.distinctUntilChanged()
 
-    fun observeTheme(): Flow<ThemeMode> =
-        settings.observe(KEY_THEME)
-            .map { stored -> ThemeMode.values().firstOrNull { it.name == stored } ?: ThemeMode.DARK }
-            .distinctUntilChanged()
-
     suspend fun getTopic(id: String): TopicEntity? = topics.getById(id)
 
     // Writes
-
-    suspend fun setTheme(mode: ThemeMode) {
-        db.withTransaction { settings.put(SettingEntity(KEY_THEME, mode.name)) }
-    }
 
     suspend fun createSystem(name: String): SaveResult = db.withTransaction {
         val clean = name.trim()
@@ -566,7 +553,6 @@ class Repository(
     private fun newId(): String = UUID.randomUUID().toString()
 
     private companion object {
-        const val KEY_THEME = "theme"
         val LINE_BREAKS = Regex("[\\r\\n]+")
     }
 }

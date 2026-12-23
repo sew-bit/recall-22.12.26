@@ -42,6 +42,7 @@ import com.recall.app.scheduler.Snooze
 import com.recall.app.ui.components.DeleteBlockedDialog
 import com.recall.app.ui.components.DeleteConfirmDialog
 import com.recall.app.ui.components.UndoSnackbar
+import com.recall.app.ui.theme.sheetBorder
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -207,7 +208,11 @@ private fun OverflowMenu(
         IconButton(onClick = { open = true }) {
             Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.sheetBorder(MaterialTheme.shapes.extraSmall)
+        ) {
             DropdownMenuItem(
                 text = { Text("Snooze 1d") },
                 enabled = canReview,

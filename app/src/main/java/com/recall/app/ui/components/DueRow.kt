@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
@@ -30,6 +29,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.recall.app.ui.theme.RecallColors
+import com.recall.app.ui.theme.sheetBorder
 
 /** Vertical connector lines: one per indent level. A null depth draws none. */
 @Composable
@@ -67,8 +68,7 @@ fun DueRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .connectorGuides(depth)
-                .alpha(if (isDone) 0.4f else 1f),
+                .connectorGuides(depth),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -87,14 +87,18 @@ fun DueRow(
                     text = title,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = if (isDone) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
                 if (isOverdue) {
                     Text(
                         text = "Overdue",
                         modifier = Modifier.padding(start = 8.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = RecallColors.Overdue
                     )
                 }
             }
@@ -106,7 +110,11 @@ fun DueRow(
             )
         }
 
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            modifier = Modifier.sheetBorder(MaterialTheme.shapes.extraSmall)
+        ) {
             fun select(action: () -> Unit): () -> Unit = {
                 menuOpen = false
                 action()
@@ -135,7 +143,7 @@ private fun CircleCheckbox(
     modifier: Modifier = Modifier
 ) {
     val outline = MaterialTheme.colorScheme.onSurfaceVariant
-    val fill = MaterialTheme.colorScheme.primary
+    val fill = MaterialTheme.colorScheme.onSurfaceVariant // only done rows are filled
     val tick = MaterialTheme.colorScheme.onPrimary
 
     Box(

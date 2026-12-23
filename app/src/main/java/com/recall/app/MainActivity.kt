@@ -7,10 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -18,7 +16,6 @@ import androidx.compose.ui.Modifier
 import com.recall.app.data.AppDatabase
 import com.recall.app.data.DataTransfer
 import com.recall.app.data.Repository
-import com.recall.app.data.ThemeMode
 import com.recall.app.ui.RecallNavHost
 import com.recall.app.ui.settings.NotificationOnboarding
 import com.recall.app.ui.theme.RecallTheme
@@ -46,10 +43,7 @@ class MainActivity : ComponentActivity() {
         ExportReminderWorker.schedule(applicationContext)
 
         setContent {
-            val themeFlow = remember { repository.observeTheme() }
-            val themeMode by themeFlow.collectAsState(initial = ThemeMode.DARK)
-
-            RecallTheme(mode = themeMode) {
+            RecallTheme {
                 // Saved across rotation, so the NavHost is composed on the first frame
                 // of a recreation and keeps its back stack.
                 var onboarded by rememberSaveable { mutableStateOf<Boolean?>(null) }

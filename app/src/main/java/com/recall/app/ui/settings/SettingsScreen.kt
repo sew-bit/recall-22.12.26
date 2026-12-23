@@ -19,14 +19,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,8 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.recall.app.data.ThemeMode
 import com.recall.app.export.ExportImport
+import com.recall.app.ui.theme.sheetBorder
 import java.time.LocalDate
 
 @Composable
@@ -96,6 +95,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, openExport: Boolean, onArchived
 
     if (showExport) {
         AlertDialog(
+            modifier = Modifier.sheetBorder(AlertDialogDefaults.shape),
             onDismissRequest = { showExport = false },
             title = { Text("Export backup") },
             text = { Text("Save or share a JSON copy of all your data.") },
@@ -116,6 +116,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, openExport: Boolean, onArchived
 
     importSource?.let { source ->
         AlertDialog(
+            modifier = Modifier.sheetBorder(AlertDialogDefaults.shape),
             onDismissRequest = { importSource = null },
             title = { Text("Replace all data?") },
             text = { Text("Everything in Recall is replaced by the chosen backup.") },
@@ -131,6 +132,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, openExport: Boolean, onArchived
 
     clearText?.let { typed ->
         AlertDialog(
+            modifier = Modifier.sheetBorder(AlertDialogDefaults.shape),
             onDismissRequest = { clearText = null },
             title = { Text("Clear all data?") },
             text = {
@@ -172,26 +174,6 @@ fun SettingsScreen(viewModel: SettingsViewModel, openExport: Boolean, onArchived
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(messageText(message), modifier = Modifier.weight(1f))
                 TextButton(onClick = viewModel::consumeMessage) { Text("OK") }
-            }
-        }
-
-        Section("Theme") {
-            ThemeMode.values().forEach { mode ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = mode == state.theme,
-                            onClick = { viewModel.setTheme(mode) }
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(selected = mode == state.theme, onClick = null)
-                    Text(
-                        text = themeName(mode),
-                        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 12.dp)
-                    )
-                }
             }
         }
 
@@ -312,12 +294,6 @@ private fun Action(label: String, enabled: Boolean = true, onClick: () -> Unit) 
     OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
         Text(label)
     }
-}
-
-private fun themeName(mode: ThemeMode): String = when (mode) {
-    ThemeMode.LIGHT -> "Light"
-    ThemeMode.DARK -> "Dark"
-    ThemeMode.AMOLED -> "AMOLED"
 }
 
 private fun messageText(message: SettingsMessage): String = when (message) {
